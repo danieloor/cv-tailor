@@ -1,4 +1,4 @@
-import { Document, HeadingLevel, ImageRun, Packer, Paragraph, TextRun } from "docx";
+import { Document, HeadingLevel, ImageRun, Packer, Paragraph } from "docx";
 import { FIXED_SECTIONS, roleHeading, type Bullet, type Cv } from "./cv";
 import type { SourceImages } from "./sourceCv";
 
@@ -14,15 +14,9 @@ const image = (data: Uint8Array, size: { width: number; height: number }) =>
 const heading = (text: string, heading: (typeof HeadingLevel)[keyof typeof HeadingLevel] = HeadingLevel.HEADING_1) =>
   new Paragraph({ text, heading });
 const text = (t: string) => new Paragraph({ text: t });
-const bullets = (items: Bullet[]) =>
-  items.map(
-    (b) =>
-      new Paragraph({
-        bullet: { level: 0 },
-        children: [new TextRun(b.text), ...(b.flagged ? [new TextRun({ text: " ⚑ unsourced", bold: true })] : [])],
-      }),
-  );
+// The "⚑ unsourced" marker is on-screen only (Daniel's decision); the exported CV carries the bullet text alone.
 const list = (items: string[]) => items.map((t) => new Paragraph({ text: t, bullet: { level: 0 } }));
+const bullets = (items: Bullet[]) => list(items.map((b) => b.text));
 
 export async function renderDocx(cv: Cv, images: SourceImages): Promise<Uint8Array<ArrayBuffer>> {
   const [achievements, education, languages, personal, passions] = FIXED_SECTIONS;

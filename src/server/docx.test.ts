@@ -21,3 +21,10 @@ test("the DOCX carries the demo CV's banner and Areas of Expertise images", asyn
   expect(has(images.banner)).toBe(true);
   expect(has(images.expertise)).toBe(true);
 });
+
+test("the DOCX never carries the on-screen unsourced marker", async () => {
+  const flagged = { ...sampleCv, intro: { ...sampleCv.intro, careerAchievements: [{ text: "Made it up.", sources: [], flagged: true }] } };
+  const paragraphs = readDocxParagraphsFromBytes(await renderDocx(flagged, (await source).images));
+  expect(paragraphs).toContain("Made it up.");
+  expect(paragraphs.some((p) => p.includes("⚑") || p.includes("unsourced"))).toBe(false);
+});
