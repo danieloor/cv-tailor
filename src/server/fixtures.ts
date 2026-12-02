@@ -2,7 +2,7 @@ import type { Cv } from "./cv";
 
 // A small valid CV for tests.
 export const sampleCv: Cv = {
-  title: "Chief Enterprise Architect",
+  title: "Senior Chief Enterprise Architect",
   intro: { profile: ["Architect."], careerAchievements: [{ text: "Led Astro.", sources: ["demo"], flagged: false }] },
   roles: [
     { title: "Senior Solution Architect", dates: "Jan – Aug 2026", organisation: "Roularta, Roeselare, Belgium", summary: "", bullets: [], condensed: false },

@@ -40,7 +40,7 @@ export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing els
   "passions": [string, ...]
 }
 where Bullet is { "text": string, "sources": [string, ...], "flagged": boolean }.
-- "title" is the job title Daniel is presented with on page 1: "Senior " followed by the role the job description is looking for. When that role already starts with a seniority word (Senior, Lead, Principal, Chief, Head), use the role as it is. Never take the title from the CV.
+- "title" is the job title Daniel is presented with on page 1: "Senior " followed by the role the job description is looking for. Never take the title from the CV.
 - "profile" holds the opening paragraphs before Career Achievements.
 - "roles" are in reverse date order. A role with a "Title (dates)" heading has condensed false and "organisation" as "Company, Location". The short earlier roles written as "Title at Company, Location" have condensed true and dates "".
 - "sources" names the CV each bullet's facts come from. A bullet with no source must have flagged true.`;
