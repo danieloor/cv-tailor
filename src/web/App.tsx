@@ -38,6 +38,20 @@ export function App() {
     setShown(body);
   }
 
+  async function downloadDocx(id: number) {
+    setError(null);
+    try {
+      const res = await fetch(`/api/cvs/${id}/docx`);
+      if (!res.ok) return setError((await res.json().catch(() => ({}))).message ?? "Download failed.");
+      const url = URL.createObjectURL(await res.blob());
+      const a = Object.assign(document.createElement("a"), { href: url, download: `CV-${id}.docx` });
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(`Download failed: ${(e as Error).message}`);
+    }
+  }
+
   return (
     <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 760, margin: "1rem auto", padding: "0 1rem" }}>
       <h1>CV for a job description</h1>
@@ -65,7 +79,14 @@ export function App() {
           </ul>
         </section>
       )}
-      {shown && <CvView cv={shown.cv} />}
+      {shown && (
+        <>
+          <button onClick={() => downloadDocx(shown.id)} style={{ marginTop: "1rem" }}>
+            Download DOCX
+          </button>
+          <CvView cv={shown.cv} />
+        </>
+      )}
     </main>
   );
 }

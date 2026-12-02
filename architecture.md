@@ -11,7 +11,7 @@
 - Health: `GET /health` answers `200 ok` once the app is ready
 - Test everything: `bun run check`. CI runs exactly this.
 - The bet's command: `bun run stats`
-- Generate reads the demo CV straight from `sources/` (unzipped with `fflate`, text from `word/document.xml`) on each request; the file is never written.
+- Generate reads the demo CV straight from `sources/` (unzipped with `fflate`, text from `word/document.xml`) on each request (the DOCX export reads its page-1 images the same way); the file is never written.
 
 ## Shape
 - Browser UI (`src/web/`) -> HTTP API (`src/server/app.ts`, routes under `/api`) -> SQLite file.
@@ -20,6 +20,7 @@
 - Generation runs Claude Code headless: the server spawns `claude -p` (Bun's process API, no shell), passes the prompt on stdin and reads JSON output. It uses Daniel's signed-in Claude Max subscription; there is no Anthropic SDK and no API key. One interface wraps it, and tests use a fake.
 - The CV is held as structured data (sections -> entries -> bullets, each bullet with its sources); the web view, DOCX and PDF are renderings of it. `src/server/cv.ts` owns that shape: the type, its validator, the prompt text that describes it and the heading order (page-1 intro with Career Achievements, one heading per role, then Education, Language skills, Personal details, Passions).
 - `claude -p` is wrapped in `src/server/claude.ts` (`Claude`, with `claudeCli()` for the app and `fakeClaude()` for tests).
+- `src/server/docx.ts` renders a CV as DOCX with the `docx` library (it writes valid WordprocessingML, images included, so none is hand-written). Page 1 carries the demo CV's banner (`word/media/image8.png`: name, photo, contact details) and its Areas of Expertise image (`image9.png`), copied byte for byte; fonts and spacing are the library's defaults. `GET /api/cvs/:id/docx` serves it as `CV-<id>.docx`, and the UI's Download DOCX button fetches it.
 - `scripts/stats.ts` is the bet's command; it reads the events table.
 
 ## Data
@@ -38,4 +39,4 @@
 
 ## Decisions deferred
 - How career items are matched to a JD once all 13 CVs are loaded (keyword match first; embeddings only if that fails Phase 2's acceptance).
-- The DOCX and PDF libraries: chosen in the phase that needs them, with the parse check as the judge.
+- The PDF library: chosen in the phase that needs it, with the parse check as the judge.
