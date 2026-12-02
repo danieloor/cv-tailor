@@ -1,0 +1,39 @@
+# Architecture
+
+## Stack
+- Bun, TypeScript (strict), React + Vite, Hono on Bun, SQLite through `bun:sqlite`, `bun test`, `tsc --noEmit`.
+- Why: the bootcamp's supported stack: same commands on Windows, macOS and Linux, already scaffolded by the kit's `stack/`.
+
+## How it runs
+- Install: `bun install`
+- Develop: `bun run dev` (Vite UI with the API server beside it)
+- Start (production mode): `bun run start`, reading the port from `PORT` (default 3000)
+- Health: `GET /health` answers `200 ok` once the app is ready
+- Test everything: `bun run check`. CI runs exactly this.
+- The bet's command: `bun run stats`
+
+## Shape
+- Browser UI (`src/web/`) -> HTTP API (`src/server/app.ts`, routes under `/api`) -> SQLite file.
+- Data lives in one SQLite file under `data/` (`DATA_DIR`), created on first start, never committed.
+- Daniel's source CVs (the demo CV and past CVs) are committed under `sources/`, with phone number and home address removed; the repository is public. Tests may use them as fixtures.
+- Generation runs Claude Code headless: the server spawns `claude -p` (Bun's process API, no shell), passes the prompt on stdin and reads JSON output. It uses Daniel's signed-in Claude Max subscription; there is no Anthropic SDK and no API key. One interface wraps it, and tests use a fake.
+- The CV is held as structured data (sections -> entries -> bullets, each bullet with its sources); the web view, DOCX and PDF are renderings of it.
+- `scripts/stats.ts` is the bet's command; it reads the events table.
+
+## Data
+- Source document: an uploaded CV file and its extracted text.
+- Career item: a role, bullet, skill or figure with its provenance (which source document, or "added by Daniel" with a date).
+- Job description: the pasted text and its key terms.
+- Generated CV: one per JD, versioned; each bullet links to sources or is flagged, with the approve/reject decision.
+- Application: an exported CV, with interviewed yes/no.
+- Fit assessment: 1–10 score, reasoning, covered and missing terms.
+
+## Boundaries
+- No API keys. If `claude` is missing or not signed in, the app still starts and Generate explains what to do. Any future setting comes from `.env`, never committed, listed in `.env.example`.
+- `claude -p` shares the subscription's usage limits with coding sessions and the factory; when a limit is hit, Generate shows that error.
+- If the model call fails, Generate shows the error and keeps the pasted JD; nothing is saved half-done.
+- Local only, single user on localhost: no auth.
+
+## Decisions deferred
+- How career items are matched to a JD once all 13 CVs are loaded (keyword match first; embeddings only if that fails Phase 2's acceptance).
+- The DOCX and PDF libraries: chosen in the phase that needs them, with the parse check as the judge.
