@@ -4,7 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { createApp } from "./app";
-import { openDb, recordEvent } from "./db";
+import { fakeClaude, type Claude } from "./claude";
+import { cvHeadings, FIXED_SECTIONS } from "./cv";
+import { listCvs, openDb, recordEvent } from "./db";
+import { sampleCv } from "./fixtures";
+
+const source = async () => ({ name: "demo", paragraphs: ["Career Achievements"] });
+const appWith = (claude: Claude, on = db) => createApp(on, { claude, sourceCv: source });
+const okClaude = fakeClaude({ ok: true, text: "```json\n" + JSON.stringify(sampleCv) + "\n```" });
+const generate = (app: ReturnType<typeof createApp>, jd = "Chief Enterprise Architect\nmore") =>
+  app.request("/api/cvs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jd }) });
 
 let dir: string;
 let db: Database;
@@ -20,16 +29,16 @@ afterEach(() => {
 });
 
 test("health answers ok", async () => {
-  const res = await createApp(db).request("/health");
+  const res = await appWith(okClaude).request("/health");
   expect(res.status).toBe(200);
   expect(await res.text()).toBe("ok");
 });
 
 test("events are counted by type, with zeros for types not seen", async () => {
-  expect(await (await createApp(db).request("/api/events/count")).json()).toEqual({ opened: 0 });
+  expect(await (await appWith(okClaude).request("/api/events/count")).json()).toEqual({ opened: 0 });
   recordEvent(db, "opened");
   recordEvent(db, "opened");
-  expect(await (await createApp(db).request("/api/events/count")).json()).toEqual({ opened: 2 });
+  expect(await (await appWith(okClaude).request("/api/events/count")).json()).toEqual({ opened: 2 });
 });
 
 test("stats prints the same format with no database at all", () => {
@@ -40,4 +49,45 @@ test("stats prints the same format with no database at all", () => {
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
+});
+
+test("generate returns a CV whose headings follow the demo CV's order", async () => {
+  const res = await generate(appWith(okClaude));
+  expect(res.status).toBe(201);
+  const { cv } = await res.json();
+  const headings = cvHeadings(cv);
+  expect(headings[0]).toBe(FIXED_SECTIONS[0]);
+  expect(headings.slice(-4)).toEqual([...FIXED_SECTIONS.slice(1)]);
+  expect(headings.slice(1, -4)).toEqual(["Senior Solution Architect (Jan – Aug 2026)", "Captain at Belgian Air Force"]);
+});
+
+test("a generated CV is still listed after a restart", async () => {
+  expect((await generate(appWith(okClaude))).status).toBe(201);
+  db.close();
+  db = openDb(join(dir, "app.db"));
+  const list = await (await appWith(okClaude).request("/api/cvs")).json();
+  expect(list).toHaveLength(1);
+  expect(list[0].title).toBe("Chief Enterprise Architect");
+  const record = await (await appWith(okClaude).request(`/api/cvs/${list[0].id}`)).json();
+  expect(record.cv).toEqual(sampleCv);
+});
+
+for (const kind of ["not_installed", "not_signed_in"] as const) {
+  test(`${kind} answers 503 with its message and saves nothing`, async () => {
+    const res = await generate(appWith(fakeClaude({ ok: false, kind, message: "Claude Code isn't ..." })));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: kind, message: "Claude Code isn't ..." });
+    expect(listCvs(db)).toEqual([]);
+  });
+}
+
+test("a reply that is not JSON answers 502 and saves nothing", async () => {
+  const res = await generate(appWith(fakeClaude({ ok: true, text: "Sure! Here is your CV." })));
+  expect(res.status).toBe(502);
+  expect((await res.json()).error).toBe("failed");
+  expect(listCvs(db)).toEqual([]);
+});
+
+test("an empty JD is refused", async () => {
+  expect((await generate(appWith(okClaude), "  ")).status).toBe(400);
 });

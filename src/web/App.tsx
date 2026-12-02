@@ -1,9 +1,132 @@
-// The first screen. Phase 1 replaces this with the product's one most important action.
+import { useEffect, useState } from "react";
+import { FIXED_SECTIONS, roleHeading, type Bullet, type Cv } from "../server/cv";
+import type { CvRecord, CvSummary } from "../server/db";
+
+// The first screen: paste a JD, press Generate, read the CV. Previous CVs are listed from the server.
 export function App() {
+  const [jd, setJd] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [shown, setShown] = useState<CvRecord | null>(null);
+  const [previous, setPrevious] = useState<CvSummary[]>([]);
+
+  const loadList = async () => setPrevious(await (await fetch("/api/cvs")).json());
+  useEffect(() => {
+    loadList().catch(() => setError("Could not load previous CVs."));
+  }, []);
+
+  async function generate() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/cvs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jd }) });
+      const body = await res.json();
+      if (!res.ok) return setError(body.message ?? "Generate failed.");
+      setShown(body);
+      await loadList();
+    } catch (e) {
+      setError(`Generate failed: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function open(id: number) {
+    const res = await fetch(`/api/cvs/${id}`);
+    const body = await res.json();
+    if (!res.ok) return setError(body.message ?? "Could not open that CV.");
+    setShown(body);
+  }
+
   return (
-    <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 640, margin: "2rem auto", padding: "0 1rem" }}>
-      <h1>It runs.</h1>
-      <p>Phase 1 of your PRD replaces this screen.</p>
+    <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 760, margin: "1rem auto", padding: "0 1rem" }}>
+      <h1>CV for a job description</h1>
+      <label htmlFor="jd">Job description</label>
+      <textarea id="jd" value={jd} onChange={(e) => setJd(e.target.value)} rows={10} style={{ width: "100%", boxSizing: "border-box", display: "block" }} />
+      <button onClick={generate} disabled={busy || !jd.trim()} style={{ marginTop: "0.5rem" }}>
+        {busy ? "Generating… this can take a minute" : "Generate"}
+      </button>
+      {error && (
+        <div role="alert" style={{ marginTop: "1rem", padding: "0.75rem", border: "1px solid #b00", color: "#b00" }}>
+          {error}
+        </div>
+      )}
+      {previous.length > 0 && (
+        <section>
+          <h2>Previous CVs</h2>
+          <ul>
+            {previous.map((p) => (
+              <li key={p.id}>
+                <button onClick={() => open(p.id)} style={{ textAlign: "left" }}>
+                  {p.title || "(untitled)"} · {new Date(p.createdAt).toLocaleString()}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {shown && <CvView cv={shown.cv} />}
     </main>
+  );
+}
+
+function Bullets({ items }: { items: Bullet[] }) {
+  return (
+    <ul>
+      {items.map((b, i) => (
+        <li key={i}>
+          {b.text}
+          {b.flagged && <strong title="No source CV backs this bullet"> ⚑ unsourced</strong>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// Headings and their order come from the CV shape in src/server/cv.ts.
+function CvView({ cv }: { cv: Cv }) {
+  const [achievements, education, languages, personal, passions] = FIXED_SECTIONS;
+  return (
+    <article style={{ borderTop: "1px solid #ccc", marginTop: "1.5rem" }}>
+      {cv.intro.profile.map((p, i) => (
+        <p key={i}>{p}</p>
+      ))}
+      <h2>{achievements}</h2>
+      <Bullets items={cv.intro.careerAchievements} />
+      {cv.roles.map((r, i) => (
+        <section key={i}>
+          <h2>{roleHeading(r)}</h2>
+          {!r.condensed && <p>|{r.organisation}|</p>}
+          {r.summary && <p>{r.summary}</p>}
+          <Bullets items={r.bullets} />
+        </section>
+      ))}
+      <h2>{education}</h2>
+      {cv.education.map((e, i) => (
+        <section key={i}>
+          <h3>
+            {e.title} {e.dates && `(${e.dates})`}
+          </h3>
+          <p>|{e.place}|</p>
+          {e.text && <p>{e.text}</p>}
+        </section>
+      ))}
+      <h2>{languages}</h2>
+      <List items={cv.languages} />
+      <h2>{personal}</h2>
+      <List items={cv.personal} />
+      <h2>{passions}</h2>
+      <List items={cv.passions} />
+    </article>
+  );
+}
+
+function List({ items }: { items: string[] }) {
+  return (
+    <ul>
+      {items.map((t, i) => (
+        <li key={i}>{t}</li>
+      ))}
+    </ul>
   );
 }

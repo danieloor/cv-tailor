@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import type { Cv } from "./cv";
 
 // Every event the app records, named once. The server writes them and `bun run stats` reads them,
 // so both import this list instead of typing the strings. Add your product's events here.
@@ -18,6 +19,12 @@ export function openDb(path: string): Database {
     type TEXT NOT NULL,
     at TEXT NOT NULL
   );`);
+  db.exec(`CREATE TABLE IF NOT EXISTS generated_cvs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    jd TEXT NOT NULL,
+    cv_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );`);
   return db;
 }
 
@@ -33,4 +40,25 @@ export function countEvents(db: Database): Record<EventType, number> {
     if ((EVENT_TYPES as readonly string[]).includes(row.type)) counts[row.type as EventType] = row.n;
   }
   return counts;
+}
+
+export type CvSummary = { id: number; createdAt: string; title: string };
+export type CvRecord = { id: number; createdAt: string; jd: string; cv: Cv };
+
+/** Saves one generated CV for one JD. Every Generate press is a new row. */
+export function saveCv(db: Database, jd: string, cv: Cv, at = new Date()): { id: number; createdAt: string } {
+  const createdAt = at.toISOString();
+  const row = db.query("INSERT INTO generated_cvs (jd, cv_json, created_at) VALUES (?, ?, ?) RETURNING id").get(jd, JSON.stringify(cv), createdAt) as { id: number };
+  return { id: row.id, createdAt };
+}
+
+/** Generated CVs, newest first, titled by the JD's first line. */
+export function listCvs(db: Database): CvSummary[] {
+  const rows = db.query("SELECT id, created_at, jd FROM generated_cvs ORDER BY id DESC").all() as { id: number; created_at: string; jd: string }[];
+  return rows.map((r) => ({ id: r.id, createdAt: r.created_at, title: (r.jd.trim().split("\n")[0] ?? "").trim().slice(0, 80) }));
+}
+
+export function getCv(db: Database, id: number): CvRecord | null {
+  const r = db.query("SELECT id, created_at, jd, cv_json FROM generated_cvs WHERE id = ?").get(id) as { id: number; created_at: string; jd: string; cv_json: string } | null;
+  return r && { id: r.id, createdAt: r.created_at, jd: r.jd, cv: JSON.parse(r.cv_json) };
 }
