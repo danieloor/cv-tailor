@@ -7,6 +7,8 @@ export type Bullet = { text: string; sources: string[]; flagged: boolean };
 export type Role = { title: string; dates: string; organisation: string; summary: string; bullets: Bullet[]; condensed: boolean };
 export type Education = { title: string; dates: string; place: string; text: string };
 export type Cv = {
+  /** The title the CV presents Daniel with: "Senior" plus the role the JD is looking for. */
+  title: string;
   intro: { profile: string[]; careerAchievements: Bullet[] };
   roles: Role[];
   education: Education[];
@@ -29,6 +31,7 @@ export function cvHeadings(cv: Cv): string[] {
 
 export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing else, in exactly this shape:
 {
+  "title": string,
   "intro": { "profile": [string, ...], "careerAchievements": [Bullet, ...] },
   "roles": [{ "title": string, "dates": string, "organisation": string, "summary": string, "bullets": [Bullet, ...], "condensed": boolean }, ...],
   "education": [{ "title": string, "dates": string, "place": string, "text": string }, ...],
@@ -37,6 +40,7 @@ export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing els
   "passions": [string, ...]
 }
 where Bullet is { "text": string, "sources": [string, ...], "flagged": boolean }.
+- "title" is the job title Daniel is presented with on page 1: "Senior " followed by the role the job description is looking for. When that role already starts with a seniority word (Senior, Lead, Principal, Chief, Head), use the role as it is. Never take the title from the CV.
 - "profile" holds the opening paragraphs before Career Achievements.
 - "roles" are in reverse date order. A role with a "Title (dates)" heading has condensed false and "organisation" as "Company, Location". The short earlier roles written as "Title at Company, Location" have condensed true and dates "".
 - "sources" names the CV each bullet's facts come from. A bullet with no source must have flagged true.`;
@@ -74,6 +78,7 @@ export function parseCv(json: unknown): Cv | Error {
     if (!isObj(json)) throw new Error("the CV must be an object");
     if (!isObj(json.intro)) throw new Error("intro must be an object");
     return {
+      title: str(json, "title", "the CV"),
       intro: {
         profile: strings(json.intro.profile, "intro.profile"),
         careerAchievements: list(json.intro.careerAchievements, "intro.careerAchievements", bullet),

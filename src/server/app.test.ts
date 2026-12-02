@@ -9,7 +9,7 @@ import { cvHeadings, FIXED_SECTIONS } from "./cv";
 import { listCvs, openDb, recordEvent } from "./db";
 import { sampleCv, tinyPng } from "./fixtures";
 
-const source = async () => ({ name: "demo", paragraphs: ["Career Achievements"], images: { banner: tinyPng, expertise: tinyPng } });
+const source = async () => ({ name: "demo", paragraphs: ["Career Achievements"], images: { banner: tinyPng, expertise: tinyPng }, contact: { name: "N", phone: "P", email: "E", location: "L" } });
 const appWith = (claude: Claude, on = db) => createApp(on, { claude, sourceCv: source });
 const okClaude = fakeClaude({ ok: true, text: "```json\n" + JSON.stringify(sampleCv) + "\n```" });
 const generate = (app: ReturnType<typeof createApp>, jd = "Chief Enterprise Architect\nmore") =>
