@@ -4,7 +4,7 @@
 - **Tests:** every behavior change comes with a test that fails without it, seen red once before it is trusted. Tests are `*.test.ts` beside the code, run by `bun test`.
 - **Runs everywhere:** commands and scripts work on Windows, macOS and Linux, and CI runs the checks on Linux and Windows. No bash-only scripts, no hard-coded paths or separators. Tests close every file and database handle before deleting their temporary folders.
 - **Dependencies:** add one only when it removes real work. Say why in the pull request.
-- **Data:** never commit `data/` (the runtime database); source CVs live in `sources/` and may be committed, but never a phone number or home address. Schema changes are additive.
+- **Data:** never commit `data/` (the runtime database); source CVs live in `sources/` and are committed as Daniel provides them; never edit or strip them. Schema changes are additive.
 - **Free:** add no paid service, hosting or API; the repository stays public so CI is free.
 - **Truthfulness:** no code path adds a bullet to a CV without a source or a flag.
 - **No Claude calls in tests:** `claude -p` sits behind one interface; tests use a fake. Never add the Anthropic SDK or an API key.

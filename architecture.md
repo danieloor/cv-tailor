@@ -15,7 +15,7 @@
 ## Shape
 - Browser UI (`src/web/`) -> HTTP API (`src/server/app.ts`, routes under `/api`) -> SQLite file.
 - Data lives in one SQLite file under `data/` (`DATA_DIR`), created on first start, never committed.
-- Daniel's source CVs (the demo CV and past CVs) are committed under `sources/`, with phone number and home address removed; the repository is public. Tests may use them as fixtures.
+- Daniel's source CVs (the demo CV and past CVs) are committed under `sources/` as they are, contact details included (Daniel's decision); the repository is public. Tests may use them as fixtures.
 - Generation runs Claude Code headless: the server spawns `claude -p` (Bun's process API, no shell), passes the prompt on stdin and reads JSON output. It uses Daniel's signed-in Claude Max subscription; there is no Anthropic SDK and no API key. One interface wraps it, and tests use a fake.
 - The CV is held as structured data (sections -> entries -> bullets, each bullet with its sources); the web view, DOCX and PDF are renderings of it.
 - `scripts/stats.ts` is the bet's command; it reads the events table.

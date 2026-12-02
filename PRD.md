@@ -53,7 +53,7 @@ The raw material (30 years, spread across 13 past CVs) is rich; the bottleneck i
 - Nothing is invented: a claim not traceable to the source CVs or to Daniel's own additions is flagged, never silently added.
 - The structure is fixed: sections and their order always match the demo CV; only content and emphasis change.
 - Every exported file passes the plain-text parse check (reading order, headings, dates and bullets survive).
-- The repository is public, and the whole project stays free (decided by Daniel, 2026-12-02). Daniel's CVs and JDs may be committed and used in issues and pull requests; his phone number and home address never are.
+- The repository is public, and the whole project stays free (decided by Daniel, 2026-12-02). Daniel's CVs and JDs, including the contact details, photo and date of birth in them, may be committed and used in issues and pull requests (decided by Daniel, 2026-12-02).
 - Generation uses Daniel's own Claude subscription through Claude Code; the app never needs or asks for an API key.
 - The app starts and every test passes without Claude Code signed in; tests never call Claude.
 
