@@ -83,16 +83,20 @@ const copy = (el: string) =>
  * Puts one text per slot paragraph, in order. Surplus paragraphs go (one holding a drawing stays,
  * emptied); extra texts clone the last slot paragraph, or `template` when the slot is empty.
  */
-function fill(children: Kids, slot: number[], texts: string[][], after: number, template?: string): Kids {
+type List = { slot: number[]; texts: string[][]; after: number; template?: string };
+function fill(children: Kids, ...lists: List[]): Kids {
+  // Indices stay those of `children` while several (possibly interleaved) lists are filled.
   const out: Kids[] = children.map((k) => [k]);
-  slot.forEach((at, i) => {
-    out[at] = i < texts.length ? [setText(children[at]!, texts[i]!)] : hasDrawing(children[at]!) ? [setText(children[at]!, [])] : [];
-  });
-  const source = slot.length ? children[slot.at(-1)!] : template;
-  if (texts.length > slot.length) {
-    if (!source) throw new Error("the template has no paragraph to copy for this list");
-    const at = slot.at(-1) ?? after;
-    out[at] = [...out[at]!, ...texts.slice(slot.length).map((t) => setText(copy(source), t))];
+  for (const { slot, texts, after, template } of lists) {
+    slot.forEach((at, i) => {
+      out[at] = i < texts.length ? [setText(children[at]!, texts[i]!)] : hasDrawing(children[at]!) ? [setText(children[at]!, [])] : [];
+    });
+    const source = slot.length ? children[slot.at(-1)!] : template;
+    if (texts.length > slot.length) {
+      if (!source) throw new Error("the template has no paragraph to copy for this list");
+      const at = slot.at(-1) ?? after;
+      out[at] = [...out[at]!, ...texts.slice(slot.length).map((t) => setText(copy(source), t))];
+    }
   }
   return out.flat();
 }
@@ -180,14 +184,12 @@ function roleBlock(block: Kids): Block {
   const heading = block.findIndex(isRoleHeading);
   const content = contentOf(block, heading + 1);
   const org = content[0] !== undefined && text(block[content[0]]!).startsWith("|") ? content[0] : null;
-  const rest = org === null ? content : content.slice(1);
-  if (org === null) return { kids: block, heading, org, summary: rest.slice(0, 1), bullets: rest.slice(1) };
-  const label = rest.findIndex((i) => /^Achievements?:$/.test(text(block[i]!)));
-  const body = label < 0 ? rest : rest.filter((_, i) => i !== label);
-  const split = label >= 0 ? label : Math.max(0, rest.findIndex((i) => block[i]!.includes("<w:numPr>")));
-  return { kids: block, heading, org, summary: body.slice(0, split), bullets: body.slice(split) };
+  const body = (org === null ? content : content.slice(1)).filter((i) => !/^Achievements?:$/.test(text(block[i]!)));
+  // Bullets go only where the demo has a bullet mark; every other paragraph of the role is its summary.
+  return { kids: block, heading, org, summary: body.filter((i) => !isBullet(block[i]!)), bullets: body.filter((i) => isBullet(block[i]!)) };
 }
 
+const isBullet = (p: string) => p.includes("<w:numPr>");
 const between = (s: string) => s.replace(/^\|/, "").replace(/\|$/, "");
 const titleAndDates = (s: string) => {
   const m = s.match(/^(.*?)\s*\(([^()]*)\)$/);
@@ -208,11 +210,14 @@ function readRole(b: Block, source: string): Role {
 function writeRole(b: Block, role: Role, bulletTemplate: string): Kids {
   const segments = role.condensed ? [`${role.title} `, "at", ` ${role.organisation}`] : role.dates ? [`${role.title} `, `(${role.dates})`] : [role.title];
   if (segments.join("") !== roleHeading(role)) throw new Error("the DOCX role heading must match the CV shape's");
-  let k = b.kids.map((p, i) => (i === b.heading ? setText(p, segments) : i === b.org ? setText(p, [`|${role.organisation}|`]) : p));
-  if (role.condensed) return fill(k, [...b.summary, ...b.bullets], [...lines(role.summary), ...role.bullets.map((x) => [x.text])], b.heading, bulletTemplate);
+  const k = b.kids.map((p, i) => (i === b.heading ? setText(p, segments) : i === b.org ? setText(p, [`|${role.organisation}|`]) : p));
   // Bullets first, so the summary's indices still point at the same paragraphs.
-  k = fill(k, b.bullets, role.bullets.map((x) => [x.text]), b.summary.at(-1) ?? b.org ?? b.heading, bulletTemplate);
-  return fill(k, b.summary, lines(role.summary), b.org ?? b.heading, b.kids[b.org ?? b.heading]);
+  const top = b.org ?? b.heading;
+  return fill(
+    k,
+    { slot: b.summary, texts: lines(role.summary), after: top, template: b.kids[top] },
+    { slot: b.bullets, texts: role.bullets.map((x) => [x.text]), after: b.summary.at(-1) ?? top, template: bulletTemplate },
+  );
 }
 
 function educationBlock(block: Kids) {
@@ -249,11 +254,11 @@ function fillDocument(doc: string, cv: Cv): string {
   const p = places(doc);
   const intro = (cell: string, texts: string[]) => {
     const k = kids(cell);
-    return rebuild(cell, fill(k, contentOf(k), texts.map((t) => [t]), k.length - 1));
+    return rebuild(cell, fill(k, { slot: contentOf(k), texts: texts.map((t) => [t]), after: k.length - 1 }));
   };
   const main = kids(p.mainCell);
   const s = sections(main);
-  const bulletTemplate = main.find((k) => isContent(k) && k.includes("<w:numPr>"))!;
+  const bulletTemplate = main.find((k) => isContent(k) && isBullet(k))!;
 
   // Roles: each CV role takes the template block of the same organisation and kind (logo included),
   // in the CV's order; a role with no such block copies the first block of its kind, without the logo.
@@ -277,12 +282,12 @@ function fillDocument(doc: string, cv: Cv): string {
     const template = eduParsed.blocks[i] ?? eduParsed.blocks.at(-1)!.map(copy);
     const b = educationBlock(template);
     const k = b.kids.map((x, j) => (j === b.title ? setText(x, e.dates ? [`${e.title} `, `(${e.dates})`] : [e.title]) : j === b.place ? setText(x, [`|${e.place}|`]) : x));
-    return fill(k, b.text, lines(e.text), b.place, b.kids[b.place]);
+    return fill(k, { slot: b.text, texts: lines(e.text), after: b.place, template: b.kids[b.place] });
   });
 
   const closing = (from: number, to: number, items: string[], template?: string) => {
     const k = main.slice(from, to);
-    return fill(k, contentOf(k, 1), items.map((t) => [t]), 0, template);
+    return fill(k, { slot: contentOf(k, 1), texts: items.map((t) => [t]), after: 0, template });
   };
   const personalSlot = contentOf(main, s.personal + 1, s.passions);
   const newMain = [

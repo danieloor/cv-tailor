@@ -112,3 +112,20 @@ test("the DOCX never carries the on-screen unsourced marker", async () => {
   expect(paragraphs).toContain("Made it up.");
   expect(paragraphs.some((p) => p.includes("⚑") || p.includes("unsourced"))).toBe(false);
 });
+
+test("every bullet lands in a paragraph with the demo's bullet mark, also when a role has more bullets than its block", async () => {
+  const src = await source;
+  const own = readTemplateCv(src.template, DEMO_CV_NAME);
+  // Mediagenix's block has plain paragraphs among its bullets; Roularta's has 3 bullets.
+  const many = (role: Cv["roles"][number], tag: string) => ({ ...role, bullets: Array.from({ length: 14 }, (_, i) => ({ text: `${tag} bullet ${i}.`, sources: ["demo"], flagged: false })) });
+  const cv: Cv = { ...own, title: "Senior Architect", roles: [many(own.roles[1]!, "Roularta"), many(own.roles[2]!, "Mediagenix"), many(own.roles[6]!, "Unisys")] };
+  const xml = documentXml(renderDocx(cv, src));
+  for (const role of cv.roles) {
+    for (const b of role.bullets) {
+      const at = xml.indexOf(`>${b.text}</w:t>`);
+      expect(at).toBeGreaterThan(0);
+      const paragraph = xml.slice(xml.lastIndexOf("<w:p ", at), at);
+      expect([b.text, paragraph.includes("<w:numPr>")]).toEqual([b.text, true]);
+    }
+  }
+});
