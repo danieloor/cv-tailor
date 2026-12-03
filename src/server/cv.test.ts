@@ -98,6 +98,13 @@ test("coverage keeps only refs to bullets the CV has, merging entries for the sa
   const cv = parseCv({ ...sampleReply, coverage }) as Cv;
   expect(cv.coverage).toEqual([{ requirement: 1, bullets: [{ achievement: 0 }, { achievement: 2 }] }]);
   expect(parseCv({ ...sampleReply, coverage: [{ requirement: "R1", bullets: [] }] })).toBeInstanceOf(Error);
+  expect(parseCv({ ...sampleReply, coverage: [{ requirement: 1, bullets: [{ section: 0 }] }] })).toBeInstanceOf(Error);
+});
+
+test("coverage can point at a profile paragraph, an expertise item or a language", () => {
+  const coverage = [{ requirement: 1, bullets: [{ profile: 3 }, { profile: 4 }, { expertise: 2 }, { expertise: 3 }, { language: 0 }, { language: 9 }] }];
+  const cv = parseCv({ ...sampleReply, coverage }) as Cv;
+  expect(cv.coverage).toEqual([{ requirement: 1, bullets: [{ profile: 3 }, { expertise: 2 }, { language: 0 }] }]);
 });
 
 test("a CV stored before coverage existed reads with coverage undefined, not empty", () => {

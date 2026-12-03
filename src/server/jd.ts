@@ -2,12 +2,19 @@
 // converted from an uploaded .docx or .md. Its hierarchy (headings, nested list items) lives in that
 // text, and `parseJd` reads it back as an outline. The coverage report walks that outline, so it
 // follows the JD's own structure.
-import { bulletAt, type Cv } from "./cv";
+import { coveringItem, type Cv } from "./cv";
 import { readDocxBlocksFromBytes } from "./sourceCv";
 
-export type JdLine = { kind: "heading"; level: number; text: string } | { kind: "requirement"; depth: number; text: string; n: number };
+export type JdLine =
+  | { kind: "heading"; level: number; text: string }
+  | { kind: "fact"; text: string; n: number }
+  | { kind: "requirement"; depth: number; text: string; n: number };
 
-/** The JD's outline: headings, and every other non-blank line as a numbered requirement. */
+/**
+ * The JD's outline: headings; job facts, the "Key: value" lines before the first heading ("Duration: 11 months");
+ * and every other non-blank line as a requirement. Facts and requirements share one numbering, so Claude can
+ * still cover a fact the CV can meet (Languages).
+ */
 export function parseJd(markdown: string): JdLine[] {
   const lines: JdLine[] = [];
   let n = 0;
@@ -16,6 +23,10 @@ export function parseJd(markdown: string): JdLine[] {
     const heading = raw.match(/^\s*(#{1,6})\s+(.*)$/);
     if (heading) {
       lines.push({ kind: "heading", level: heading[1]!.length, text: heading[2]!.trim() });
+      continue;
+    }
+    if (!lines.some((l) => l.kind === "heading") && /^[^:]{1,30}:\s+\S/.test(raw.trim())) {
+      lines.push({ kind: "fact", text: raw.trim(), n: ++n });
       continue;
     }
     const item = raw.match(/^([ \t]*)(?:[-*+]|\d+[.)])\s+(.*)$/);
@@ -55,25 +66,48 @@ export function jdFileToMarkdown(name: string, bytes: Uint8Array): string | Erro
   return markdown.trim() ? markdown.trim() : new Error(`${name} has no text.`);
 }
 
-/** The numbered requirements, as the prompt lists them for coverage. */
+/** The numbered requirements and job facts, as the prompt lists them for coverage. */
 export function requirementsPrompt(lines: JdLine[]): string {
-  return lines.flatMap((l) => (l.kind === "requirement" ? [`R${l.n}: ${l.text}`] : [])).join("\n");
+  return lines.flatMap((l) => (l.kind === "heading" ? [] : [`R${l.n}${l.kind === "fact" ? " (job fact)" : ""}: ${l.text}`])).join("\n");
 }
 
-/** The coverage report: the JD's outline, each requirement followed by the CV bullets that cover it, or "missing". */
+/**
+ * The coverage report: the job facts first, each with the CV items that meet it; then the JD's outline, each
+ * requirement followed by the CV items that cover it, or "missing". An item is quoted in full the first time
+ * it is cited, and by its first words after that, so a long achievement does not repeat.
+ */
 export function coverageReport(markdown: string, cv: Cv): string {
+  const outline = parseJd(markdown);
+  const quoted = new Set<string>();
+  const covers = (n: number, pad: string) =>
+    (cv.coverage ?? [])
+      .filter((c) => c.requirement === n)
+      .flatMap((c) => c.bullets)
+      .flatMap((ref) => {
+        const item = coveringItem(cv, ref);
+        if (!item) return [];
+        const key = JSON.stringify(ref);
+        const words = item.text.split(/\s+/);
+        const text = quoted.has(key) && words.length > 8 ? `"${words.slice(0, 8).join(" ")}…"` : item.text;
+        quoted.add(key);
+        return [`${pad}  - Covered (${item.where}): ${text}`];
+      });
   const out: string[] = [];
-  for (const line of parseJd(markdown)) {
+  const facts = outline.filter((l) => l.kind === "fact");
+  if (facts.length) out.push("## Job facts", "");
+  for (const fact of facts) out.push(`- ${fact.text}`, ...covers(fact.n, ""));
+  // Prose before the first heading is not a fact; the blank line keeps it out of the facts list.
+  if (facts.length) out.push("");
+  for (const line of outline) {
+    if (line.kind === "fact") continue;
     if (line.kind === "heading") {
-      if (out.length) out.push("");
+      if (out.length && out.at(-1) !== "") out.push("");
       out.push(`${"#".repeat(line.level)} ${line.text}`, "");
       continue;
     }
     const pad = "  ".repeat(line.depth);
-    out.push(`${pad}- ${line.text}`);
-    const bullets = (cv.coverage ?? []).filter((c) => c.requirement === line.n).flatMap((c) => c.bullets).map((ref) => bulletAt(cv, ref)).filter((b) => b !== undefined);
-    if (bullets.length === 0) out.push(`${pad}  - missing`);
-    for (const b of bullets) out.push(`${pad}  - Covered: ${b.text.replace(/\*\*/g, "")}`);
+    const items = covers(line.n, pad);
+    out.push(`${pad}- ${line.text}`, ...(items.length ? items : [`${pad}  - missing`]));
   }
   return out.join("\n") + "\n";
 }
