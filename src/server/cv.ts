@@ -141,8 +141,13 @@ function expertise(v: unknown): Expertise {
   };
 }
 
-/** Why page 1 would not fill the demo's lines (the first block off), or null when every block does. */
+// The title is one line of the page-1 banner (#7): longer, it wraps and pushes page 1 down a line.
+// 58 characters of ordinary title text fit at the banner's Calibri 14 pt in LibreOffice; 55 leaves room.
+export const TITLE_MAX = 55;
+
+/** Why page 1 would not fill the demo's lines (the title, or the first block off), or null when it does. */
 export function page1Misfit(cv: Cv): string | null {
+  if (cv.title.length > TITLE_MAX) return `"role" gives the title "${cv.title}" (${cv.title.length} characters); the banner holds at most ${TITLE_MAX}, so name the role shorter`;
   const estimated = page1Lines(cv);
   for (const block of ["profile", "careerAchievements", "expertise"] as const) {
     const { lines: want, fewer, more } = PAGE1_LINES[block];
