@@ -2,6 +2,12 @@
 # is green. It runs the project's one test command on every pull request and every push
 # to main.
 #
+# It can also be started by hand on any branch: `gh workflow run ci --ref <branch>`. That is
+# the fallback when a pull request push gets no run. The factory pushes with the owner's
+# user token, so its pushes do trigger runs (issue #8); a push can still go without one
+# when GitHub cannot build the pull request's test merge commit at that moment, for
+# example while main has just moved. Do not close and reopen the PR to force a run.
+#
 # The kit's stack/ provides package.json, and CI runs `bun run check`. A repository
 # with no package.json yet passes with a notice.
 name: ci
@@ -10,6 +16,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   check:
