@@ -5,7 +5,8 @@ import { storedCv, type Cv } from "./cv";
 
 // Every event the app records, named once. The server writes them and `bun run stats` reads them,
 // so both import this list instead of typing the strings. Add your product's events here.
-export const EVENT_TYPES = ["opened"] as const;
+// "exported": a CV was downloaded (it is then an application); "interviewed": Daniel marked it as interviewed.
+export const EVENT_TYPES = ["opened", "exported", "interviewed"] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
 // One SQLite file holds the app's data. Tables are created here, and schema changes
@@ -17,8 +18,12 @@ export function openDb(path: string): Database {
   db.exec(`CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     type TEXT NOT NULL,
-    at TEXT NOT NULL
+    at TEXT NOT NULL,
+    cv_id INTEGER
   );`);
+  // Databases created before events carried a CV get the column added.
+  const cols = db.query("PRAGMA table_info(events)").all() as { name: string }[];
+  if (!cols.some((c) => c.name === "cv_id")) db.exec("ALTER TABLE events ADD COLUMN cv_id INTEGER;");
   db.exec(`CREATE TABLE IF NOT EXISTS generated_cvs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     jd TEXT NOT NULL,
@@ -28,8 +33,8 @@ export function openDb(path: string): Database {
   return db;
 }
 
-export function recordEvent(db: Database, type: EventType, at = new Date()): void {
-  db.query("INSERT INTO events (type, at) VALUES (?, ?)").run(type, at.toISOString());
+export function recordEvent(db: Database, type: EventType, { at = new Date(), cvId }: { at?: Date; cvId?: number } = {}): void {
+  db.query("INSERT INTO events (type, at, cv_id) VALUES (?, ?, ?)").run(type, at.toISOString(), cvId ?? null);
 }
 
 /** How many events of each type were recorded. Types with none still appear, with 0. */
@@ -42,8 +47,22 @@ export function countEvents(db: Database): Record<EventType, number> {
   return counts;
 }
 
-export type CvSummary = { id: number; createdAt: string; title: string };
+export const [, EXPORTED, INTERVIEWED] = EVENT_TYPES;
+
+/** A CV's title in lists and stats: the JD's first line. */
+export const jdTitle = (jd: string) => (jd.trim().split("\n")[0] ?? "").trim().slice(0, 80);
+
+export type CvSummary = { id: number; createdAt: string; title: string; applied: boolean; interviewed: boolean };
 export type CvRecord = { id: number; createdAt: string; jd: string; cv: Cv };
+/** An exported CV. However often it is downloaded, it is one application, dated by its first download. */
+export type Application = { cvId: number; date: string; title: string; interviewed: boolean };
+
+// Per CV: its first export and whether it was ever marked interviewed. Joined to generated_cvs below.
+const OUTCOMES = `SELECT cv_id,
+    MIN(CASE WHEN type = $exported THEN at END) AS exported_at,
+    MAX(type = $interviewed) AS interviewed
+  FROM events WHERE cv_id IS NOT NULL GROUP BY cv_id`;
+const outcomeParams = { $exported: EXPORTED, $interviewed: INTERVIEWED };
 
 /** Saves one generated CV for one JD. Every Generate press is a new row. */
 export function saveCv(db: Database, jd: string, cv: Cv, at = new Date()): { id: number; createdAt: string } {
@@ -52,10 +71,33 @@ export function saveCv(db: Database, jd: string, cv: Cv, at = new Date()): { id:
   return { id: row.id, createdAt };
 }
 
-/** Generated CVs, newest first, titled by the JD's first line. */
+/** Generated CVs, newest first, titled by the JD's first line, with whether each was applied with and interviewed for. */
 export function listCvs(db: Database): CvSummary[] {
-  const rows = db.query("SELECT id, created_at, jd FROM generated_cvs ORDER BY id DESC").all() as { id: number; created_at: string; jd: string }[];
-  return rows.map((r) => ({ id: r.id, createdAt: r.created_at, title: (r.jd.trim().split("\n")[0] ?? "").trim().slice(0, 80) }));
+  return summaries(db, "");
+}
+
+function summaries(db: Database, where: string, params: Record<string, number> = {}): CvSummary[] {
+  const rows = db
+    .query(`SELECT g.id, g.created_at, g.jd, o.exported_at, o.interviewed FROM generated_cvs g LEFT JOIN (${OUTCOMES}) o ON o.cv_id = g.id ${where} ORDER BY g.id DESC`)
+    .all({ ...outcomeParams, ...params }) as { id: number; created_at: string; jd: string; exported_at: string | null; interviewed: number | null }[];
+  return rows.map((r) => ({ id: r.id, createdAt: r.created_at, title: jdTitle(r.jd), applied: r.exported_at != null, interviewed: r.interviewed === 1 }));
+}
+
+/** Exported CVs, oldest application first. */
+export function listApplications(db: Database): Application[] {
+  const rows = db
+    .query(`SELECT g.id, g.jd, o.exported_at, o.interviewed FROM generated_cvs g JOIN (${OUTCOMES}) o ON o.cv_id = g.id WHERE o.exported_at IS NOT NULL ORDER BY o.exported_at`)
+    .all(outcomeParams) as { id: number; jd: string; exported_at: string; interviewed: number }[];
+  return rows.map((r) => ({ cvId: r.id, date: r.exported_at.slice(0, 10), title: jdTitle(r.jd), interviewed: r.interviewed === 1 }));
+}
+
+/** Marks an exported CV as interviewed (again is a no-op). Null when there is no such CV; "not_applied" when it was never downloaded. */
+export function markInterviewed(db: Database, id: number): CvSummary | null | "not_applied" {
+  const [cv] = summaries(db, "WHERE g.id = $id", { $id: id });
+  if (!cv) return null;
+  if (!cv.applied) return "not_applied";
+  if (!cv.interviewed) recordEvent(db, INTERVIEWED, { cvId: id });
+  return { ...cv, interviewed: true };
 }
 
 export function getCv(db: Database, id: number): CvRecord | null {

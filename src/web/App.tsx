@@ -47,8 +47,21 @@ export function App() {
       const a = Object.assign(document.createElement("a"), { href: url, download: `CV-${id}.docx` });
       a.click();
       URL.revokeObjectURL(url);
+      await loadList(); // the download made it an application
     } catch (e) {
       setError(`Download failed: ${(e as Error).message}`);
+    }
+  }
+
+  async function markInterviewed(id: number) {
+    setError(null);
+    try {
+      const res = await fetch(`/api/cvs/${id}/interviewed`, { method: "POST" });
+      const body = await res.json();
+      if (!res.ok) return setError(body.message ?? "Could not mark it as interviewed.");
+      setPrevious((list) => list.map((p) => (p.id === id ? body : p)));
+    } catch (e) {
+      setError(`Could not mark it as interviewed: ${(e as Error).message}`);
     }
   }
 
@@ -74,6 +87,12 @@ export function App() {
                 <button onClick={() => open(p.id)} style={{ textAlign: "left" }}>
                   {p.title || "(untitled)"} · {new Date(p.createdAt).toLocaleString()}
                 </button>
+                {p.interviewed ? " Interviewed" : p.applied && (
+                  <>
+                    {" Applied "}
+                    <button onClick={() => markInterviewed(p.id)}>Mark interviewed</button>
+                  </>
+                )}
               </li>
             ))}
           </ul>
