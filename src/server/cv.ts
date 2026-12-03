@@ -107,33 +107,36 @@ const bullet = (o: Record<string, unknown>, at: string): Bullet => {
   return { text: str(o, "text", at), sources, flagged: sources.length === 0 || o.flagged === true };
 };
 
+const unmarked = (s: string) => s.replace(/\*\*/g, "").trim();
+
 function expertise(v: unknown): Expertise {
   if (!isObj(v)) throw new Error("intro.expertise must be an object");
   return {
-    items: list(v.items, "intro.expertise.items", (o, at) => ({ label: str(o, "label", at), text: str(o, "text", at) })),
-    motto: str(v, "motto", "intro.expertise"),
+    // Labels and the motto are always highlighted whole, so marks inside them are dropped.
+    items: list(v.items, "intro.expertise.items", (o, at) => ({ label: unmarked(str(o, "label", at)), text: str(o, "text", at) })),
+    motto: unmarked(str(v, "motto", "intro.expertise")),
   };
 }
 
-/** Rejects a CV whose page-1 blocks exceed the budget, naming the block. */
-function withinPage1(cv: Cv): Cv {
+/** Why page 1 would overflow (the first block over its budget, with its lengths), or null when it fits. */
+export function page1Overflow(cv: Cv): string | null {
   const lengths = page1Lengths(cv);
   for (const block of ["profile", "careerAchievements", "expertise"] as const) {
     const { paragraphs, characters } = lengths[block];
     const max = PAGE1_BUDGET[block];
     if (paragraphs > max.paragraphs || characters > max.characters) {
-      throw new Error(`page 1 would overflow: ${block} has ${paragraphs} paragraphs and ${characters} characters, at most ${max.paragraphs} and ${max.characters}`);
+      return `"${block}" has ${paragraphs} paragraphs and ${characters} characters; at most ${max.paragraphs} and ${max.characters} fit on page 1`;
     }
   }
-  return cv;
+  return null;
 }
 
-/** Validates model output against the CV shape, page-1 budget included. */
+/** Validates model output against the CV shape. */
 export function parseCv(json: unknown): Cv | Error {
   try {
     if (!isObj(json)) throw new Error("the CV must be an object");
     if (!isObj(json.intro)) throw new Error("intro must be an object");
-    return withinPage1({
+    return {
       title: str(json, "title", "the CV"),
       intro: {
         profile: strings(json.intro.profile, "intro.profile"),
@@ -160,7 +163,7 @@ export function parseCv(json: unknown): Cv | Error {
       languages: strings(json.languages, "languages"),
       personal: strings(json.personal, "personal"),
       passions: strings(json.passions, "passions"),
-    });
+    };
   } catch (e) {
     return e as Error;
   }

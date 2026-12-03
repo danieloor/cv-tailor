@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cvHeadings, PAGE1_BUDGET, parseCv, spans, type Cv } from "./cv";
+import { cvHeadings, PAGE1_BUDGET, page1Overflow, parseCv, spans, type Cv } from "./cv";
 import { sampleCv } from "./fixtures";
 
 test("headings: Career Achievements, the roles in order, then the closing sections", () => {
@@ -37,14 +37,17 @@ test("emphasis is marked with double asterisks", () => {
   ]);
 });
 
-test("a CV whose page-1 blocks exceed the demo's lengths is rejected, naming the block", () => {
+test("page1Overflow names the block that exceeds the demo's lengths", () => {
   const long = "x".repeat(PAGE1_BUDGET.profile.characters + 1);
-  const tooLong = parseCv({ ...sampleCv, intro: { ...sampleCv.intro, profile: [long] } });
-  expect(tooLong).toBeInstanceOf(Error);
-  expect((tooLong as Error).message).toContain("profile");
+  expect(page1Overflow({ ...sampleCv, intro: { ...sampleCv.intro, profile: [long] } })).toContain("profile");
   const items = Array.from({ length: PAGE1_BUDGET.expertise.paragraphs + 1 }, () => ({ label: "A:", text: "b" }));
-  expect(parseCv({ ...sampleCv, intro: { ...sampleCv.intro, expertise: { items, motto: "m" } } })).toBeInstanceOf(Error);
+  expect(page1Overflow({ ...sampleCv, intro: { ...sampleCv.intro, expertise: { items, motto: "m" } } })).toContain("expertise");
   // Emphasis markers do not count.
   const exact = "**" + "x".repeat(PAGE1_BUDGET.profile.characters) + "**";
-  expect(parseCv({ ...sampleCv, intro: { ...sampleCv.intro, profile: [exact] } })).not.toBeInstanceOf(Error);
+  expect(page1Overflow({ ...sampleCv, intro: { ...sampleCv.intro, profile: [exact] } })).toBeNull();
+});
+
+test("expertise labels lose emphasis marks: a label is always written highlighted, the text after it never", () => {
+  const cv = parseCv({ ...sampleCv, intro: { ...sampleCv.intro, expertise: { items: [{ label: "**Bridging:**", text: "text **a**" }], motto: "**Be bold.**" } } });
+  expect((cv as Cv).intro.expertise).toEqual({ items: [{ label: "Bridging:", text: "text **a**" }], motto: "Be bold." });
 });

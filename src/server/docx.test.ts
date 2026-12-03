@@ -9,13 +9,6 @@ const source = readSourceCv(DEMO_CV_PATH, DEMO_CV_NAME);
 const entries = (bytes: Uint8Array) => Object.entries(unzipSync(bytes)).map(([name, data]): [string, string] => [name, Buffer.from(data).toString("base64")]);
 const documentXml = (bytes: Uint8Array) => strFromU8(unzipSync(bytes)["word/document.xml"]!);
 
-test("filling the demo CV with its own content gives the demo CV back, part for part", async () => {
-  const { template } = await source;
-  const own = readTemplateCv(template, DEMO_CV_NAME);
-  expect(own.roles.length).toBe(10);
-  // document.xml, styles, numbering, fonts, media and the rest: every part byte-identical.
-  expect(entries(fillTemplate(template, own))).toEqual(entries(template));
-});
 
 // The typed "… – Page N" paragraphs of the demo CV, cut out of its body as they are.
 function withoutTypedFooters(xml: string): string {
@@ -27,10 +20,15 @@ function withoutTypedFooters(xml: string): string {
   return out;
 }
 
-test("the footer change is the only change: typed footers out, one real footer in", async () => {
+// Daniel's identity ruling: the demo CV filled with its own content is the demo CV, byte for byte,
+// except for exactly the footer change (typed "Page N" paragraphs out, one real footer in).
+// The contact text behind the banner is the export's other addition; its own test covers it.
+test("the demo CV filled with its own content differs from the demo only by the footer change", async () => {
   const { template, contact } = await source;
+  const own = readTemplateCv(template, DEMO_CV_NAME);
+  expect(own.roles.length).toBe(10);
   const before = Object.fromEntries(entries(template));
-  const out = unzipSync(withFooter(template, contact.name, "Senior Enterprise Architect"));
+  const out = unzipSync(withFooter(fillTemplate(template, own), contact.name, "Senior Enterprise Architect"));
   const after = Object.fromEntries(Object.entries(out).map(([n, d]) => [n, Buffer.from(d).toString("base64")]));
   const text = (name: string, files: Record<string, Uint8Array>) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(files[name]);
   const demo = unzipSync(template);
@@ -202,4 +200,16 @@ test("an export titled from the JD never names the demo's fixed title", async ()
     if (name.endsWith(".xml")) expect([name, strFromU8(data).includes("Senior System Architect")]).toEqual([name, false]);
   }
   expect(strFromU8(files["word/footer1.xml"]!)).toContain("Senior Chief Enterprise Architect");
+});
+
+test("a label given with emphasis marks exports with no literal asterisk and no highlight on the item text", async () => {
+  const src = await source;
+  const own = readTemplateCv(src.template, DEMO_CV_NAME);
+  const parsed = parseCv(JSON.parse(JSON.stringify({ ...own, title: "Senior Architect", intro: { ...own.intro, expertise: { items: [{ label: "**Bridging:**", text: "Plain words." }], motto: "**Be bold.**" } } })));
+  const xml = documentXml(renderDocx(parsed as Cv, src));
+  const graphic = xml.indexOf('name="image9.png"');
+  const tail = xml.slice(graphic, xml.indexOf("</w:p>", graphic));
+  expect(tail.includes("*")).toBe(false);
+  expect(runStyle(xml, "Bridging:")).toBe(runStyle(new TextDecoder().decode(unzipSync(src.template)["word/document.xml"]), "AI across the full SDLC:"));
+  expect(runStyle(xml, " Plain words.")).not.toMatch(/0070C0/i);
 });
