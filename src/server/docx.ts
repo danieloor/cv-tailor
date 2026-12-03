@@ -1,5 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { roleHeading, FIXED_SECTIONS, type Cv, type Education, type Role } from "./cv";
+import { roleHeading, spans, FIXED_SECTIONS, type Cv, type Education, type Expertise, type Role } from "./cv";
 import type { Contact } from "./sourceCv";
 
 // The DOCX rendering of a CV, sibling of the web view in src/web/App.tsx (Daniel's decision on #6:
@@ -38,11 +38,11 @@ const hasDrawing = (el: string) => /<w:drawing|<mc:AlternateContent|<w:pict/.tes
 // Text boxes and their fallbacks hold text of their own (Areas of Expertise); it is not the paragraph's.
 const ownXml = (el: string) => el.replace(/<mc:Fallback>[\s\S]*?<\/mc:Fallback>/g, "").replace(/<w:txbxContent>[\s\S]*?<\/w:txbxContent>/g, "");
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-const text = (p: string) =>
-  (ownXml(p).match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>/g) ?? [])
+const rawText = (el: string) =>
+  (ownXml(el).match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>/g) ?? [])
     .map((t) => t.replace(/<[^>]+>/g, "").replace(/&(amp|lt|gt|quot|apos);/g, (_, e: string) => ENTITIES[e]!))
-    .join("")
-    .trim();
+    .join("");
+const text = (p: string) => rawText(p).trim();
 const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const FOOTER = /– Page \d+$/;
 const isContent = (el: string) => isPara(el) && text(el) !== "" && !FOOTER.test(text(el));
@@ -72,6 +72,122 @@ function setText(p: string, segments: string[]): string {
   return rebuild(p, [...before, fresh, ...kept.slice(before.length)]);
 }
 
+// --- Emphasis: the demo CV highlights key phrases as bold runs in blue 0070C0 ----------------
+
+const isRun = (k: string) => k.startsWith("<w:r>") || k.startsWith("<w:r ");
+const isDrawingRun = (k: string) => isRun(k) && hasDrawing(k);
+const isBreakRun = (k: string) => isRun(k) && /<w:br\b/.test(k) && !isTextRun(k);
+const isHighlight = (rPr: string) => /<w:b w:val="1"|<w:b \/>/.test(rPr) && /<w:color w:val="0070C0"/i.test(rPr);
+/** The highlight look for a paragraph with none of its own: its plain run, bold, in the demo's blue. */
+const highlightOf = (plain: string) => {
+  const base = plain || "<w:rPr></w:rPr>";
+  const body = base.replace(/<w:b w:val="0" \/>|<w:bCs w:val="0" \/>|<w:color [^>]*\/>/g, "").replace("<w:rPr>", "");
+  return `<w:rPr><w:b w:val="1" /><w:bCs w:val="1" /><w:color w:val="0070C0" />${body}`;
+};
+
+/** The runs' text, with highlighted parts marked **like this** (spaces kept outside the marks) and line breaks as "
+". */
+function markup(runs: Kids): string {
+  let out = "";
+  let open = "";
+  const close = () => {
+    if (!open) return;
+    const core = open.trim();
+    out += core ? open.slice(0, open.indexOf(core[0]!)) + `**${core}**` + open.slice(open.indexOf(core[0]!) + core.length) : open;
+    open = "";
+  };
+  for (const r of runs.filter((k) => isTextRun(k) || isBreakRun(k))) {
+    if (isBreakRun(r)) {
+      close();
+      out += "\n";
+    } else if (isHighlight(rPrOf(r))) open += rawText(r);
+    else {
+      close();
+      out += rawText(r);
+    }
+  }
+  close();
+  return out.trim();
+}
+
+/** Runs for a marked-up text: plain parts in `plain`'s formatting, **emphasis** in `highlight`'s. */
+const runsFor = (marked: string, plain: string, highlight: string) =>
+  spans(marked)
+    .map((s) =>
+      s.text
+        .split("\n")
+        .map((t) => (t ? `<w:r>${s.emphasis ? highlight : plain}<w:t xml:space="preserve">${escape(t)}</w:t></w:r>` : ""))
+        .join("<w:r><w:br /></w:r>"),
+    )
+    .join("");
+const styles = (runs: Kids, mark: string) => {
+  const textRuns = runs.filter(isTextRun);
+  const plain = rPrOf(textRuns.find((r) => !isHighlight(rPrOf(r))) ?? textRuns[0] ?? "") || mark;
+  const highlight = rPrOf(textRuns.find((r) => isHighlight(rPrOf(r))) ?? "") || highlightOf(plain);
+  return { plain, highlight };
+};
+const markOf = (children: Kids) => rPrOf(children.find((k) => k.startsWith("<w:pPr")) ?? "");
+
+/**
+ * Sets a paragraph's own text, with emphasis, before its first drawing (in the demo, the last
+ * Career Achievement shares its paragraph with the Areas of Expertise graphic and items).
+ * Text that is already there is left untouched.
+ */
+function setRich(p: string, marked: string): string {
+  const children = kids(p);
+  const drawing = children.findIndex(isDrawingRun);
+  const end = drawing < 0 ? children.length : drawing;
+  const region = children.slice(0, end);
+  if (markup(region) === marked.trim()) return p;
+  const { plain, highlight } = styles(region.length ? region : children, markOf(children));
+  const first = region.findIndex(isTextRun);
+  const at = first < 0 ? end : first;
+  const kept = (from: number, to: number) => children.slice(from, to).filter((k) => !isTextRun(k) && !isBreakRun(k));
+  return rebuild(p, [...kept(0, at), runsFor(marked, plain, highlight), ...kept(at, end), ...children.slice(end)]);
+}
+
+/** The Areas of Expertise after the graphic: one line per item ("**label** text"), then the motto. */
+function expertiseLines(p: string): Kids[] {
+  const children = kids(p);
+  const lines: Kids[] = [[]];
+  for (const k of children.slice(children.findIndex(isDrawingRun) + 1)) {
+    if (isBreakRun(k)) lines.push([]);
+    else lines.at(-1)!.push(k);
+  }
+  return lines;
+}
+
+function readExpertise(p: string): Expertise {
+  const lines = expertiseLines(p).map(markup);
+  const items = lines.slice(0, -1).map((l) => {
+    const m = l.match(/^\*\*(.+?)\*\*\s*([\s\S]*)$/);
+    return { label: m?.[1]!.trim() ?? "", text: m?.[2]!.trim() ?? l };
+  });
+  return { items, motto: (lines.at(-1) ?? "").replace(/^\*\*|\*\*$/g, "") };
+}
+
+/** The Career Achievements paragraph that carries the Areas of Expertise graphic and items after it. */
+function expertiseParagraph(achievementsCell: string): string {
+  const p = kids(achievementsCell).find((k) => isPara(k) && kids(k).some(isDrawingRun));
+  if (!p) throw new Error("the template CV has no Areas of Expertise graphic after Career Achievements");
+  return p;
+}
+const richOf = (p: string) => {
+  const children = kids(p);
+  const drawing = children.findIndex(isDrawingRun);
+  return markup(drawing < 0 ? children : children.slice(0, drawing));
+};
+
+function writeExpertise(p: string, expertise: Expertise): string {
+  if (JSON.stringify(readExpertise(p)) === JSON.stringify(expertise)) return p;
+  const children = kids(p);
+  const drawing = children.findIndex(isDrawingRun);
+  const tail = children.slice(drawing + 1);
+  const { plain, highlight } = styles(tail, markOf(children));
+  const lines = [...expertise.items.map((i) => `**${i.label}** ${i.text}`), `**${expertise.motto}**`];
+  return rebuild(p, [...children.slice(0, drawing + 1), lines.map((l) => runsFor(l, plain, highlight)).join("<w:r><w:br /></w:r>")]);
+}
+
 /** A copy of a template element without what must stay unique or belongs to the original (ids, bookmarks, logos). */
 const copy = (el: string) =>
   el
@@ -80,22 +196,30 @@ const copy = (el: string) =>
     .replace(/<w:r\b[^>]*>(?:(?!<\/w:r>)[\s\S])*?(<w:drawing|<mc:AlternateContent|<w:pict)[\s\S]*?<\/w:r>/g, "");
 
 /**
- * Puts one text per slot paragraph, in order. Surplus paragraphs go (one holding a drawing stays,
- * emptied); extra texts clone the last slot paragraph, or `template` when the slot is empty.
+ * Puts one text per slot paragraph, in order, with emphasis. Surplus paragraphs go; extra texts
+ * clone the last slot paragraph, or `template` when the slot is empty. A last slot paragraph that
+ * holds a drawing (the Areas of Expertise graphic) always takes the last text, so what follows
+ * the graphic stays after it; extra texts are cloned in before it.
  */
-type List = { slot: number[]; texts: string[][]; after: number; template?: string };
+type List = { slot: number[]; texts: string[]; after: number; template?: string; write?: (p: string, text: string) => string };
 function fill(children: Kids, ...lists: List[]): Kids {
   // Indices stay those of `children` while several (possibly interleaved) lists are filled.
   const out: Kids[] = children.map((k) => [k]);
-  for (const { slot, texts, after, template } of lists) {
+  for (const { slot: all, texts: allTexts, after, template, write = setRich } of lists) {
+    const anchor = all.length && allTexts.length && hasDrawing(children[all.at(-1)!]!) ? all.at(-1)! : null;
+    const slot = anchor === null ? all : all.slice(0, -1);
+    const texts = anchor === null ? allTexts : allTexts.slice(0, -1);
+    if (anchor !== null) out[anchor] = [write(children[anchor]!, allTexts.at(-1)!)];
     slot.forEach((at, i) => {
-      out[at] = i < texts.length ? [setText(children[at]!, texts[i]!)] : hasDrawing(children[at]!) ? [setText(children[at]!, [])] : [];
+      out[at] = i < texts.length ? [write(children[at]!, texts[i]!)] : [];
     });
-    const source = slot.length ? children[slot.at(-1)!] : template;
+    const source = slot.length ? children[slot.at(-1)!] : anchor !== null ? children[anchor] : template;
     if (texts.length > slot.length) {
       if (!source) throw new Error("the template has no paragraph to copy for this list");
-      const at = slot.at(-1) ?? after;
-      out[at] = [...out[at]!, ...texts.slice(slot.length).map((t) => setText(copy(source), t))];
+      const clones = texts.slice(slot.length).map((t) => write(copy(source), t));
+      if (slot.length) out[slot.at(-1)!] = [...out[slot.at(-1)!]!, ...clones];
+      else if (anchor !== null) out[anchor] = [...clones, ...out[anchor]!];
+      else out[after] = [...out[after]!, ...clones];
     }
   }
   return out.flat();
@@ -105,7 +229,11 @@ const contentOf = (children: Kids, from = 0, to = children.length) => {
   for (let i = from; i < to; i++) if (isContent(children[i]!)) at.push(i);
   return at;
 };
-const lines = (s: string) => (s ? s.split("\n").map((l) => [l]) : []);
+// A multi-paragraph text (a role summary, an education text) separates its paragraphs with a blank
+// line; a single "\n" is a line break inside a paragraph, as markup() reads one.
+const PARAGRAPHS = "\n\n";
+const lines = (s: string) => (s ? s.split(PARAGRAPHS) : []);
+const plainWrite = (p: string, t: string) => setText(p, [t]);
 
 // --- The demo CV's places -------------------------------------------------------------------
 
@@ -198,25 +326,24 @@ const titleAndDates = (s: string) => {
 
 function readRole(b: Block, source: string): Role {
   const heading = text(b.kids[b.heading]!);
-  const texts = (slot: number[]) => slot.map((i) => text(b.kids[i]!));
+  const texts = (slot: number[]) => slot.map((i) => richOf(b.kids[i]!));
   const bullets = texts(b.bullets).map((t) => ({ text: t, sources: [source], flagged: false }));
   if (b.org === null) {
     const at = heading.indexOf(" at ");
-    return { title: heading.slice(0, at), dates: "", organisation: heading.slice(at + 4), summary: texts(b.summary).join("\n"), bullets, condensed: true };
+    return { title: heading.slice(0, at), dates: "", organisation: heading.slice(at + 4), summary: texts(b.summary).join(PARAGRAPHS), bullets, condensed: true };
   }
-  return { ...titleAndDates(heading), organisation: between(text(b.kids[b.org]!)), summary: texts(b.summary).join("\n"), bullets, condensed: false };
+  return { ...titleAndDates(heading), organisation: between(text(b.kids[b.org]!)), summary: texts(b.summary).join(PARAGRAPHS), bullets, condensed: false };
 }
 
 function writeRole(b: Block, role: Role, bulletTemplate: string): Kids {
   const segments = role.condensed ? [`${role.title} `, "at", ` ${role.organisation}`] : role.dates ? [`${role.title} `, `(${role.dates})`] : [role.title];
   if (segments.join("") !== roleHeading(role)) throw new Error("the DOCX role heading must match the CV shape's");
   const k = b.kids.map((p, i) => (i === b.heading ? setText(p, segments) : i === b.org ? setText(p, [`|${role.organisation}|`]) : p));
-  // Bullets first, so the summary's indices still point at the same paragraphs.
   const top = b.org ?? b.heading;
   return fill(
     k,
     { slot: b.summary, texts: lines(role.summary), after: top, template: b.kids[top] },
-    { slot: b.bullets, texts: role.bullets.map((x) => [x.text]), after: b.summary.at(-1) ?? top, template: bulletTemplate },
+    { slot: b.bullets, texts: role.bullets.map((x) => x.text), after: b.summary.at(-1) ?? top, template: bulletTemplate },
   );
 }
 
@@ -235,13 +362,17 @@ export function readTemplateCv(template: Uint8Array, source: string): Cv {
   const roles = blocks(main, 0, s.education, (i) => isRoleHeading(main[i]!)).blocks.map((b) => readRole(roleBlock(b), source));
   const education = blocks(main, s.education + 1, s.languages, (i) => isContent(main[i]!) && startsOrg(main, i)).blocks.map((b): Education => {
     const e = educationBlock(b);
-    return { ...titleAndDates(text(b[e.title]!)), place: between(text(b[e.place]!)), text: e.text.map((i) => text(b[i]!)).join("\n") };
+    return { ...titleAndDates(text(b[e.title]!)), place: between(text(b[e.place]!)), text: e.text.map((i) => text(b[i]!)).join(PARAGRAPHS) };
   });
   const list = (from: number, to: number) => contentOf(main, from + 1, to).map((i) => text(main[i]!));
-  const listOf = (cell: string) => contentOf(kids(cell)).map((i) => text(kids(cell)[i]!));
+  const listOf = (cell: string) => contentOf(kids(cell)).map((i) => richOf(kids(cell)[i]!));
   return {
     title: "",
-    intro: { profile: listOf(p.profileCell), careerAchievements: listOf(p.achievementsCell).map((t) => ({ text: t, sources: [source], flagged: false })) },
+    intro: {
+      profile: listOf(p.profileCell),
+      careerAchievements: listOf(p.achievementsCell).map((t) => ({ text: t, sources: [source], flagged: false })),
+      expertise: readExpertise(expertiseParagraph(p.achievementsCell)),
+    },
     roles,
     education,
     languages: list(s.languages, s.personal),
@@ -254,8 +385,10 @@ function fillDocument(doc: string, cv: Cv): string {
   const p = places(doc);
   const intro = (cell: string, texts: string[]) => {
     const k = kids(cell);
-    return rebuild(cell, fill(k, { slot: contentOf(k), texts: texts.map((t) => [t]), after: k.length - 1 }));
+    return rebuild(cell, fill(k, { slot: contentOf(k), texts, after: k.length - 1 }));
   };
+  const achievements = intro(p.achievementsCell, cv.intro.careerAchievements.map((b) => b.text));
+  const graphic = expertiseParagraph(achievements);
   const main = kids(p.mainCell);
   const s = sections(main);
   const bulletTemplate = main.find((k) => isContent(k) && isBullet(k))!;
@@ -282,12 +415,12 @@ function fillDocument(doc: string, cv: Cv): string {
     const template = eduParsed.blocks[i] ?? eduParsed.blocks.at(-1)!.map(copy);
     const b = educationBlock(template);
     const k = b.kids.map((x, j) => (j === b.title ? setText(x, e.dates ? [`${e.title} `, `(${e.dates})`] : [e.title]) : j === b.place ? setText(x, [`|${e.place}|`]) : x));
-    return fill(k, { slot: b.text, texts: lines(e.text), after: b.place, template: b.kids[b.place] });
+    return fill(k, { slot: b.text, texts: lines(e.text), after: b.place, template: b.kids[b.place], write: plainWrite });
   });
 
   const closing = (from: number, to: number, items: string[], template?: string) => {
     const k = main.slice(from, to);
-    return fill(k, { slot: contentOf(k, 1), texts: items.map((t) => [t]), after: 0, template });
+    return fill(k, { slot: contentOf(k, 1), texts: items, after: 0, template, write: plainWrite });
   };
   const personalSlot = contentOf(main, s.personal + 1, s.passions);
   const newMain = [
@@ -302,7 +435,7 @@ function fillDocument(doc: string, cv: Cv): string {
   ];
   return write(p, {
     profile: intro(p.profileCell, cv.intro.profile),
-    achievements: intro(p.achievementsCell, cv.intro.careerAchievements.map((b) => b.text)),
+    achievements: rebuild(achievements, kids(achievements).map((k) => (k === graphic ? writeExpertise(k, cv.intro.expertise) : k))),
     main: rebuild(p.mainCell, newMain),
   });
 }

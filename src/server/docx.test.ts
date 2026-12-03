@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { strFromU8, unzipSync } from "fflate";
-import { cvHeadings, type Cv } from "./cv";
+import { cvHeadings, PAGE1_BUDGET, page1Lengths, parseCv, spans, type Cv } from "./cv";
 import { fillTemplate, readTemplateCv, renderDocx, withFooter } from "./docx";
 import { sampleCv } from "./fixtures";
 import { DEMO_CV_NAME, DEMO_CV_PATH, readDocxParagraphsFromBytes, readSourceCv } from "./sourceCv";
@@ -108,9 +108,9 @@ test("a role keeps its own block, logo included; a new role copies a block witho
 
 test("the DOCX never carries the on-screen unsourced marker", async () => {
   const flagged = { ...sampleCv, intro: { ...sampleCv.intro, careerAchievements: [{ text: "Made it up.", sources: [], flagged: true }] } };
-  const paragraphs = readDocxParagraphsFromBytes(renderDocx(flagged, await source));
-  expect(paragraphs).toContain("Made it up.");
-  expect(paragraphs.some((p) => p.includes("⚑") || p.includes("unsourced"))).toBe(false);
+  const xml = documentXml(renderDocx(flagged, await source));
+  expect(xml).toContain(">Made it up.</w:t>");
+  expect(xml.includes("⚑") || xml.includes("unsourced")).toBe(false);
 });
 
 test("every bullet lands in a paragraph with the demo's bullet mark, also when a role has more bullets than its block", async () => {
@@ -128,4 +128,78 @@ test("every bullet lands in a paragraph with the demo's bullet mark, also when a
       expect([b.text, paragraph.includes("<w:numPr>")]).toEqual([b.text, true]);
     }
   }
+});
+
+test("the page-1 budget is the demo CV's own page-1 lengths", async () => {
+  expect(page1Lengths(readTemplateCv((await source).template, DEMO_CV_NAME))).toEqual(PAGE1_BUDGET);
+});
+
+// The demo's own run formatting for an emphasised phrase, and for the run holding `phrase` in an export.
+const escapeRegExp = (s: string) => s.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
+const xmlEscape = (s: string) => s.replace(/&/g, "&amp;");
+const runStyle = (xml: string, phrase: string) =>
+  xml.match(new RegExp("(<w:rPr>(?:(?!<w:rPr>).)*?</w:rPr>)<w:t(?: [^>]*)?>" + escapeRegExp(xmlEscape(phrase)) + "</w:t>"))?.[1];
+const page1 = (xml: string) => xml.slice(xml.indexOf("<w:tr"), xml.indexOf("</w:tr>") + 7);
+const emptyParagraphs = (xml: string) => (xml.match(/<w:p[ >](?:(?!<\/w:p>)[\s\S])*?<\/w:p>/g) ?? []).filter((p) => !/<w:t[ >]|<w:drawing|<w:pict/.test(p)).length;
+
+test("page 1 keeps the demo's blocks, emphasis and spacing for rewritten texts, shorter and longer", async () => {
+  const src = await source;
+  const demoXml = new TextDecoder("utf-8", { ignoreBOM: true }).decode(unzipSync(src.template)["word/document.xml"]);
+  const own = readTemplateCv(src.template, DEMO_CV_NAME);
+  const b = (text: string) => ({ text, sources: ["demo"], flagged: false });
+  const fill = (n: number, tag: string) => `${tag} ` + "y".repeat(n);
+  const shorter: Cv["intro"] = {
+    profile: ["Architect with **twenty-five years** in delivery.", "I **modernise** landscapes."],
+    careerAchievements: [b("Led **Astro** at Mediagenix."), b("Honoree of the **Microsoft Circle of Excellence** award.")],
+    expertise: { items: [{ label: "Bridging Business and IT:", text: "Both audiences, **one** language." }, { label: "Tooling:", text: "AWS · Terraform." }], motto: "Be bold, increment in small steps, fail fast." },
+  };
+  const longer: Cv["intro"] = {
+    profile: [0, 1, 2, 3].map((i) => `I **lead ${i}** ${fill(180, "p")}`),
+    careerAchievements: [b(`As **Lead architect** ${fill(260, "a")}`), b(`As **Chief Architect** ${fill(260, "b")}`), b(`As **MCS Consultant** ${fill(250, "c")}`), b("Honoree of the **Microsoft Circle of Excellence** award.")],
+    expertise: { items: ["One:", "Two:", "Three:"].map((label, i) => ({ label, text: `**Key ${i}** ${fill(170, "e")}` })), motto: "Be bold, increment in small steps, fail fast." },
+  };
+  for (const intro of [shorter, longer]) {
+    const cv: Cv = { ...own, title: "Senior Chief Enterprise Architect", intro };
+    expect(parseCv(JSON.parse(JSON.stringify(cv)))).not.toBeInstanceOf(Error); // within the page-1 budget
+    const xml = documentXml(renderDocx(cv, src));
+
+    // Block order: profile, Career Achievements, its bullets, the Areas of Expertise graphic, its items and motto, then the first role.
+    const at = (s: string) => xml.indexOf(`>${s}</w:t>`);
+    const graphic = xml.indexOf('name="image9.png"');
+    const order = [
+      at(spans(intro.profile[0]!)[0]!.text),
+      xml.indexOf(">Career Achievements<"),
+      ...intro.careerAchievements.map((a) => at(spans(a.text)[0]!.text)),
+      graphic,
+      ...intro.expertise.items.map((i) => at(i.label)),
+      at(intro.expertise.motto),
+      xml.indexOf(own.roles[0]!.title),
+    ];
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect([...order].sort((x, y) => x - y)).toEqual(order);
+
+    // The Honoree line is the last Career Achievement: in the graphic's paragraph, before the graphic.
+    const graphicParagraph = xml.slice(xml.lastIndexOf("<w:p ", graphic), graphic);
+    expect(graphicParagraph).toContain(">Honoree of the </w:t>");
+
+    // Emphasis is written with the demo's own highlight formatting for each block.
+    expect(runStyle(xml, "Microsoft Circle of Excellence")).toBe(runStyle(demoXml, "Microsoft Circle of Excellence"));
+    for (const item of intro.expertise.items) expect(runStyle(xml, item.label)).toBe(runStyle(demoXml, "AI across the full SDLC:"));
+    expect(runStyle(xml, intro.expertise.motto)).toBe(runStyle(demoXml, intro.expertise.motto));
+    const profileEmphasis = spans(intro.profile[0]!).find((s) => s.emphasis)!.text;
+    expect(runStyle(xml, profileEmphasis)).toBe(runStyle(demoXml, "30+ years of experience"));
+
+    // No blank space added: page 1 has no more empty paragraphs than the demo's, and one line break per expertise item.
+    expect(emptyParagraphs(page1(xml))).toBeLessThanOrEqual(emptyParagraphs(page1(demoXml)));
+    expect(xml.slice(graphic, xml.indexOf("</w:p>", graphic)).match(/<w:br \/>/g)?.length).toBe(intro.expertise.items.length);
+  }
+});
+
+test("an export titled from the JD never names the demo's fixed title", async () => {
+  const src = await source;
+  const files = unzipSync(renderDocx({ ...readTemplateCv(src.template, DEMO_CV_NAME), title: "Senior Chief Enterprise Architect" }, src));
+  for (const [name, data] of Object.entries(files)) {
+    if (name.endsWith(".xml")) expect([name, strFromU8(data).includes("Senior System Architect")]).toEqual([name, false]);
+  }
+  expect(strFromU8(files["word/footer1.xml"]!)).toContain("Senior Chief Enterprise Architect");
 });
