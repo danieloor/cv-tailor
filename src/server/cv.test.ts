@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cvHeadings, estimateLines, page1Misfit, parseCv, spans, storedCv, titleFor, type Cv } from "./cv";
+import { cvHeadings, estimateLines, page1Misfit, parseCv, TITLE_MAX, spans, storedCv, titleFor, type Cv } from "./cv";
 import { sampleCv, sampleReply } from "./fixtures";
 
 test("headings: Career Achievements, the roles in order, then the closing sections", () => {
@@ -87,6 +87,12 @@ test("a CV stored before profile, expertise or title existed reads with them emp
   expect(old.intro).toEqual({ profile: [], careerAchievements: intro.careerAchievements, expertise: { items: [], motto: "" } });
   expect(old.title).toBe("");
   expect(storedCv(JSON.parse(JSON.stringify(sampleCv)))).toEqual(sampleCv);
+});
+
+test("page1Misfit: a title longer than the banner's one line does not fit page 1", () => {
+  const title = (n: number) => ({ ...sampleCv, title: `Senior ${"x".repeat(n - 7)}` });
+  expect(page1Misfit(title(TITLE_MAX))).toBeNull();
+  expect(page1Misfit(title(TITLE_MAX + 1))).toContain('"role"');
 });
 
 test("coverage keeps only refs to bullets the CV has, merging entries for the same requirement", () => {
