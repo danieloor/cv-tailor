@@ -29,9 +29,11 @@ function withoutTypedFooters(xml: string): string {
 
 // Daniel's identity ruling: the demo CV filled with its own content is the demo CV, byte for byte,
 // except for exactly the page layout he ruled: the footer change (typed "Page N" paragraphs out,
-// one real footer in) and the page break before the roles (the table split before its last row).
+// one real footer in), the page break before the roles (the table split before its last row), and
+// the roles' cell split into one row per paragraph, a kept heading or label sharing an unsplittable
+// row with what follows (#11; joined back here, and asserted by its own test below).
 // The banner (shapes, cropped photo, visible text) is the export's other addition; its own tests cover it.
-test("the demo CV filled with its own content differs from the demo only by the footer change and the page break after page 1", async () => {
+test("the demo CV filled with its own content differs from the demo only by the footer change, the page break after page 1 and the roles as rows", async () => {
   const { template, contact } = await source;
   const own = readTemplateCv(template, DEMO_CV_NAME);
   expect(own.roles.length).toBe(10);
@@ -58,7 +60,10 @@ test("the demo CV filled with its own content differs from the demo only by the 
   const settings = footered.match(/<w:tbl>(<w:tblPr>[\s\S]*?<\/w:tblPr><w:tblGrid>[\s\S]*?<\/w:tblGrid>)/)![1]!;
   const head = footered.slice(0, rolesRow) + "</w:tbl>";
   const tail = "<w:tbl>" + settings + footered.slice(rolesRow);
-  const doc = text("word/document.xml", out);
+  // The roles' rows joined back into the demo's one row: the copies are the rows without ids.
+  const doc = text("word/document.xml", out)
+    .replace(/<\/w:tc><\/w:tr><w:tr(?:(?! w14:paraId)[^>])*><w:trPr>(?:(?!<\/w:trPr>).)*<\/w:trPr><w:tc><w:tcPr>(?:(?!<\/w:tcPr>).)*<\/w:tcPr>/g, "")
+    .replace(/<w:cantSplit \/>/g, '<w:cantSplit w:val="0" />');
   // The body ends with the empty 1 pt paragraph, then the page settings.
   expect(doc).toMatch(new RegExp(`${EMPTY}<w:sectPr>(?:(?!<w:p[ >]).)*<\/w:body>`));
   // No run of more than 2 empty paragraphs is left in the roles' table, where the typed footers were.
@@ -75,6 +80,41 @@ test("the demo CV filled with its own content differs from the demo only by the 
   expect(text("[Content_Types].xml", out)).toBe(
     text("[Content_Types].xml", demo).replace("</Types>", '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml" /></Types>'),
   );
+});
+
+// #11: no page may end on a role heading, an organisation line or an Achievements label.
+test("the export keeps every role heading, organisation line and Achievements label with what follows, and leaves page 1 alone", async () => {
+  const { template, contact } = await source;
+  const own = readTemplateCv(template, DEMO_CV_NAME);
+  const filled = fillTemplate(template, own);
+  const doc = documentXml(withPageLayout(filled, contact.name, "Senior Enterprise Architect"));
+  const rolesTable = doc.slice(doc.indexOf("<w:tbl>", doc.indexOf("<w:pageBreakBefore />")));
+  const rows = rolesTable.match(/<w:tr[ >](?:(?!<\/w:tr>).)*<\/w:tr>/g)!;
+  const paragraphsOf = (xml: string): string[] => xml.match(/<w:p[ >](?:(?!<\/w:p>).)*<\/w:p>/g) ?? [];
+  const paras = paragraphsOf(rolesTable);
+  const plain = (p: string) => (p.match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>/g) ?? []).map((t) => t.replace(/<[^>]+>/g, "")).join("").trim();
+  // Kept: the paragraph shares an unsplittable row with a paragraph with text after it.
+  const rowOf = (p: string) => rows.find((r) => r.includes(p))!;
+  const kept = (p: string) => {
+    const row = paragraphsOf(rowOf(p));
+    return rowOf(p).includes("<w:cantSplit />") && row.slice(row.indexOf(p) + 1).some((q) => plain(q) !== "");
+  };
+  const headings = own.roles.map((r) => (r.condensed ? `${r.title} at ${r.organisation}` : r.dates ? `${r.title} (${r.dates})` : r.title));
+  const closing = ["Education", "Language skills", "Personal details", "Passions"];
+  const roleParas = paras.slice(0, paras.findIndex((p) => plain(p) === "Education"));
+  const mustKeep = [
+    ...roleParas.filter((p) => headings.includes(plain(p)) || plain(p).startsWith("|") || /^Achievements?:$/.test(plain(p))),
+    ...paras.filter((p) => closing.includes(plain(p))),
+  ].filter((p) => paras.slice(paras.indexOf(p) + 1).some((q) => plain(q) !== "")); // the demo's Passions is last, with nothing after it
+  expect(mustKeep.length).toBeGreaterThan(own.roles.length * 2 + closing.length - 1);
+  for (const p of mustKeep) expect([plain(p), kept(p)]).toEqual([plain(p), true]);
+  // Every paragraph has a row of its own unless it is kept; bullets are not kept with the next paragraph.
+  expect(rows.length).toBeGreaterThan(50);
+  expect(paras.filter((p) => p.includes("<w:numPr>")).some(kept)).toBe(false);
+  // Page 1's table is exactly what the fill and the footer change alone produce.
+  const page1 = doc.slice(doc.indexOf("<w:tbl>"), doc.indexOf("</w:tbl><w:p><w:pPr><w:pageBreakBefore />"));
+  expect(page1.length).toBeGreaterThan(30000);
+  expect(documentXml(filled)).toContain(page1);
 });
 
 test("a CV with 2 roles and one with all roles have no typed page footer and do have the real one", async () => {
