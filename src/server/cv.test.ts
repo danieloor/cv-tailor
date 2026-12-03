@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cvHeadings, estimateLines, page1Misfit, parseCv, spans, storedCv, titleFor, type Cv } from "./cv";
+import { cvHeadings, estimateLines, page1Misfit, parseCv, TITLE_MAX, spans, storedCv, titleFor, type Cv } from "./cv";
 import { sampleCv, sampleReply } from "./fixtures";
 
 test("headings: Career Achievements, the roles in order, then the closing sections", () => {
@@ -87,4 +87,26 @@ test("a CV stored before profile, expertise or title existed reads with them emp
   expect(old.intro).toEqual({ profile: [], careerAchievements: intro.careerAchievements, expertise: { items: [], motto: "" } });
   expect(old.title).toBe("");
   expect(storedCv(JSON.parse(JSON.stringify(sampleCv)))).toEqual(sampleCv);
+});
+
+test("page1Misfit: a title longer than the banner's one line does not fit page 1", () => {
+  const title = (n: number) => ({ ...sampleCv, title: `Senior ${"x".repeat(n - 7)}` });
+  expect(page1Misfit(title(TITLE_MAX))).toBeNull();
+  expect(page1Misfit(title(TITLE_MAX + 1))).toContain('"role"');
+});
+
+test("coverage keeps only refs to bullets the CV has, merging entries for the same requirement", () => {
+  const coverage = [
+    { requirement: 1, bullets: [{ achievement: 0 }, { achievement: 9 }, { role: 0, bullet: 0 }] },
+    { requirement: 1, bullets: [{ achievement: 2 }, { achievement: 0 }] },
+    { requirement: 2, bullets: [{ achievement: 7 }] },
+  ];
+  const cv = parseCv({ ...sampleReply, coverage }) as Cv;
+  expect(cv.coverage).toEqual([{ requirement: 1, bullets: [{ achievement: 0 }, { achievement: 2 }] }]);
+  expect(parseCv({ ...sampleReply, coverage: [{ requirement: "R1", bullets: [] }] })).toBeInstanceOf(Error);
+});
+
+test("a CV stored before coverage existed reads with coverage undefined, not empty", () => {
+  const { coverage: _, ...old } = sampleCv;
+  expect(storedCv(JSON.parse(JSON.stringify(old))).coverage).toBeUndefined();
 });

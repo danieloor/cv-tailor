@@ -18,7 +18,20 @@ export type Cv = {
   languages: string[];
   personal: string[];
   passions: string[];
+  /**
+   * For each JD requirement (numbered by `parseJd` in jd.ts), the bullets of this CV that cover it.
+   * Undefined on CVs generated before coverage was recorded (#9); never read that as "covers nothing".
+   */
+  coverage?: Coverage[];
 };
+/** A bullet of this CV: a Career Achievement, or a role's bullet (0-based). */
+export type BulletRef = { achievement: number } | { role: number; bullet: number };
+export type Coverage = { requirement: number; bullets: BulletRef[] };
+
+/** The bullet a ref points at, or undefined when the CV has none there. */
+export function bulletAt(cv: Cv, ref: BulletRef): Bullet | undefined {
+  return "achievement" in ref ? cv.intro.careerAchievements[ref.achievement] : cv.roles[ref.role]?.bullets[ref.bullet];
+}
 
 export const FIXED_SECTIONS = ["Career Achievements", "Education", "Language skills", "Personal details", "Passions"] as const;
 
@@ -91,7 +104,8 @@ export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing els
   "education": [{ "title": string, "dates": string, "place": string, "text": string }, ...],
   "languages": [string, ...],
   "personal": [string, ...],
-  "passions": [string, ...]
+  "passions": [string, ...],
+  "coverage": [{ "requirement": number, "bullets": [{ "achievement": number } | { "role": number, "bullet": number }, ...] }, ...]
 }
 where Bullet is { "text": string, "sources": [string, ...], "flagged": boolean }.
 - "role" is the job title the job description is looking for, exactly as the job description names it. Never take it from the CV.
@@ -101,7 +115,8 @@ where Bullet is { "text": string, "sources": [string, ...], "flagged": boolean }
 - In profile paragraphs, achievement and role bullets, role summaries and expertise texts, mark the key phrases the CV highlights with **double asterisks**, as the CV does (for example "As **Lead architect** at Mediagenix").
 - Page 1 must be filled exactly, by lines: ${describe("profile")}; ${describe("careerAchievements")}; ${describe("expertise")}, label included, then the one-line motto. A "\\n" inside a text starts a new line. Make each paragraph longer or shorter to fill its lines; asterisks do not count.
 - "roles" are in reverse date order. A role with a "Title (dates)" heading has condensed false and "organisation" as "Company, Location". The short earlier roles written as "Title at Company, Location" have condensed true and dates "".
-- "sources" names the CV each bullet's facts come from. A bullet with no source must have flagged true.`;
+- "sources" names the CV each bullet's facts come from. A bullet with no source must have flagged true.
+- "coverage" lists, for each numbered requirement (R1, R2, …) of the job description, the bullets in this answer that cover it: { "achievement": i } is the i-th Career Achievement, { "role": r, "bullet": b } the b-th bullet of the r-th role, counted from 0. Leave out a requirement no bullet covers; never point at a bullet that is not in this answer.`;
 
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -141,8 +156,14 @@ function expertise(v: unknown): Expertise {
   };
 }
 
-/** Why page 1 would not fill the demo's lines (the first block off), or null when every block does. */
+// The title is one line of the page-1 banner (#7): longer, it wraps and pushes page 1 down a line.
+// 58 characters of ordinary title text fit at 14 pt in LibreOffice, and Word set a 55-character title on
+// one line (Daniel, 2026-12-03). The title is now Calibri Light 12 pt, so 55 leaves more room still.
+export const TITLE_MAX = 55;
+
+/** Why page 1 would not fill the demo's lines (the title, or the first block off), or null when it does. */
 export function page1Misfit(cv: Cv): string | null {
+  if (cv.title.length > TITLE_MAX) return `"role" gives the title "${cv.title}" (${cv.title.length} characters); the banner holds at most ${TITLE_MAX}, so name the role shorter`;
   const estimated = page1Lines(cv);
   for (const block of ["profile", "careerAchievements", "expertise"] as const) {
     const { lines: want, fewer, more } = PAGE1_LINES[block];
@@ -170,12 +191,34 @@ export function titleFor(role: string): string {
   return LEVEL.test(r) ? r : `Senior ${r}`;
 }
 
+const isIndex = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
+
+// Truthfulness: no coverage claim without a real bullet. Refs to bullets the CV lacks are dropped,
+// entries for the same requirement merged; a CV Claude gave no coverage covers nothing.
+function coverage(v: unknown, cv: Cv): Coverage[] {
+  const byRequirement = new Map<number, BulletRef[]>();
+  list(v ?? [], "coverage", (o, at) => {
+    if (!isIndex(o.requirement)) throw new Error(`${at}.requirement must be a number`);
+    const refs = list(o.bullets, `${at}.bullets`, (r, at): BulletRef => {
+      if (isIndex(r.achievement)) return { achievement: r.achievement };
+      if (isIndex(r.role) && isIndex(r.bullet)) return { role: r.role, bullet: r.bullet };
+      throw new Error(`${at} must be { achievement } or { role, bullet }`);
+    });
+    const kept = byRequirement.get(o.requirement) ?? [];
+    for (const ref of refs) {
+      if (bulletAt(cv, ref) && !kept.some((k) => JSON.stringify(k) === JSON.stringify(ref))) kept.push(ref);
+    }
+    byRequirement.set(o.requirement, kept);
+  });
+  return [...byRequirement].filter(([, bullets]) => bullets.length > 0).map(([requirement, bullets]) => ({ requirement, bullets }));
+}
+
 /** Validates model output against the CV shape. */
 export function parseCv(json: unknown): Cv | Error {
   try {
     if (!isObj(json)) throw new Error("the CV must be an object");
     if (!isObj(json.intro)) throw new Error("intro must be an object");
-    return {
+    const cv: Cv = {
       title: titleFor(str(json, "role", "the CV")),
       intro: {
         profile: strings(json.intro.profile, "intro.profile"),
@@ -203,6 +246,7 @@ export function parseCv(json: unknown): Cv | Error {
       personal: strings(json.personal, "personal"),
       passions: strings(json.passions, "passions"),
     };
+    return { ...cv, coverage: coverage(json.coverage, cv) };
   } catch (e) {
     return e as Error;
   }

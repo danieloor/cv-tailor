@@ -50,13 +50,23 @@ export function countEvents(db: Database): Record<EventType, number> {
 export const [, EXPORTED, INTERVIEWED] = EVENT_TYPES;
 
 /**
- * A CV's title in Previous CVs and stats: the JD's first line that has letters, with object
- * (U+FFFC, e.g. an embedded Word object), replacement and other control or format characters removed.
- * Derived when shown, so CVs saved earlier get it too. "" when no line has letters.
+ * A saved CV's title in Previous CVs and stats, derived when shown so CVs saved earlier get it too:
+ * the CV's own title (the JD's role, as on the banner) when it has one, else `jdTitle`.
+ */
+export const savedTitle = (cvTitle: string | null, jd: string) => cvTitle?.trim() || jdTitle(jd);
+
+/**
+ * The title of a CV generated before CVs had one (#3): the JD's first line that has letters, without
+ * leading Markdown marks (#, -, *, +, >, "1."), object (U+FFFC, e.g. an embedded Word object),
+ * replacement or other control or format characters. "" when no line has letters.
  */
 export function jdTitle(jd: string): string {
   for (const raw of jd.split("\n")) {
-    const line = raw.replace(/[￼�]|(?!\s)\p{C}/gu, "").replace(/\s+/g, " ").trim();
+    const line = raw
+      .replace(/[\uFFFC\uFFFD]|(?!\s)\p{C}/gu, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/^(?:[#>*+-]+ |\d+[.)] )+/, "");
     if (/\p{L}/u.test(line)) return line.slice(0, 80);
   }
   return "";
@@ -81,24 +91,24 @@ export function saveCv(db: Database, jd: string, cv: Cv, at = new Date()): { id:
   return { id: row.id, createdAt };
 }
 
-/** Generated CVs, newest first, titled by `jdTitle`, with whether each was applied with and interviewed for. */
+/** Generated CVs, newest first, titled by `savedTitle`, with whether each was applied with and interviewed for. */
 export function listCvs(db: Database): CvSummary[] {
   return summaries(db, "");
 }
 
 function summaries(db: Database, where: string, params: Record<string, number> = {}): CvSummary[] {
   const rows = db
-    .query(`SELECT g.id, g.created_at, g.jd, o.exported_at, o.interviewed FROM generated_cvs g LEFT JOIN (${OUTCOMES}) o ON o.cv_id = g.id ${where} ORDER BY g.id DESC`)
-    .all({ ...outcomeParams, ...params }) as { id: number; created_at: string; jd: string; exported_at: string | null; interviewed: number | null }[];
-  return rows.map((r) => ({ id: r.id, createdAt: r.created_at, title: jdTitle(r.jd), applied: r.exported_at != null, interviewed: r.interviewed === 1 }));
+    .query(`SELECT g.id, g.created_at, g.jd, json_extract(g.cv_json, '$.title') AS title, o.exported_at, o.interviewed FROM generated_cvs g LEFT JOIN (${OUTCOMES}) o ON o.cv_id = g.id ${where} ORDER BY g.id DESC`)
+    .all({ ...outcomeParams, ...params }) as { id: number; created_at: string; jd: string; title: string | null; exported_at: string | null; interviewed: number | null }[];
+  return rows.map((r) => ({ id: r.id, createdAt: r.created_at, title: savedTitle(r.title, r.jd), applied: r.exported_at != null, interviewed: r.interviewed === 1 }));
 }
 
 /** Exported CVs, oldest application first. */
 export function listApplications(db: Database): Application[] {
   const rows = db
-    .query(`SELECT g.id, g.jd, o.exported_at, o.interviewed FROM generated_cvs g JOIN (${OUTCOMES}) o ON o.cv_id = g.id WHERE o.exported_at IS NOT NULL ORDER BY o.exported_at`)
-    .all(outcomeParams) as { id: number; jd: string; exported_at: string; interviewed: number }[];
-  return rows.map((r) => ({ cvId: r.id, date: r.exported_at.slice(0, 10), title: jdTitle(r.jd), interviewed: r.interviewed === 1 }));
+    .query(`SELECT g.id, g.jd, json_extract(g.cv_json, '$.title') AS title, o.exported_at, o.interviewed FROM generated_cvs g JOIN (${OUTCOMES}) o ON o.cv_id = g.id WHERE o.exported_at IS NOT NULL ORDER BY o.exported_at`)
+    .all(outcomeParams) as { id: number; jd: string; title: string | null; exported_at: string; interviewed: number }[];
+  return rows.map((r) => ({ cvId: r.id, date: r.exported_at.slice(0, 10), title: savedTitle(r.title, r.jd), interviewed: r.interviewed === 1 }));
 }
 
 /** Marks an exported CV as interviewed (again is a no-op). Null when there is no such CV; "not_applied" when it was never downloaded. */

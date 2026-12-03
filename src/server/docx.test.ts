@@ -30,7 +30,7 @@ function withoutTypedFooters(xml: string): string {
 // Daniel's identity ruling: the demo CV filled with its own content is the demo CV, byte for byte,
 // except for exactly the page layout he ruled: the footer change (typed "Page N" paragraphs out,
 // one real footer in) and the page break before the roles (the table split before its last row).
-// The contact text behind the banner is the export's other addition; its own test covers it.
+// The banner (shapes, cropped photo, visible text) is the export's other addition; its own tests cover it.
 test("the demo CV filled with its own content differs from the demo only by the footer change and the page break after page 1", async () => {
   const { template, contact } = await source;
   const own = readTemplateCv(template, DEMO_CV_NAME);
@@ -103,18 +103,42 @@ test("the DOCX keeps every part but the body and the footer's wiring as the demo
   const out = Object.fromEntries(entries(renderDocx(sampleCv, await source)));
   const changed = ["word/document.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"];
   for (const [name, data] of entries(template)) if (!changed.includes(name)) expect([name, out[name]]).toEqual([name, data]);
-  expect(Object.keys(out)).toContain("word/media/image8.png"); // the banner: name, photo, contact details
+  expect(Object.keys(out)).toContain("word/media/image8.png"); // the banner picture, shown cropped to the photo
   expect(Object.keys(out)).toContain("word/media/image9.png"); // the Areas of Expertise image
 });
 
-test("page 1 carries the contact details and the JD-derived title as text behind the banner", async () => {
+// Page 1: everything before the paragraph that starts page 2.
+const page1Xml = (xml: string) => xml.slice(0, xml.indexOf("<w:pageBreakBefore />"));
+const page1Text = (xml: string) => [...page1Xml(xml).matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join(" | ");
+
+test("the banner's only pictures are the photo and its three icons, cropped from the demo banner, and the rest is visible text", async () => {
   const src = await source;
   const xml = documentXml(renderDocx(sampleCv, src));
-  for (const value of [src.contact.name, src.contact.phone, src.contact.email, src.contact.location, sampleCv.title]) {
-    expect(xml).toContain(`>${value}</w:t>`);
+  const banner = xml.slice(0, xml.indexOf("<w:tbl>"));
+  const pictures = [...banner.matchAll(/<pic:pic>[\s\S]*?<\/pic:pic>/g)].map((m) => m[0]);
+  expect(pictures.map((p) => p.match(/ name="([^"]+)"/)![1])).toEqual(["Photo", "Phone icon", "Email icon", "Location icon"]);
+  for (const picture of pictures) {
+    expect(picture).toContain('r:embed="rId7"'); // image8.png
+    expect(picture).not.toMatch(/<a:srcRect l="0" t="0" r="0" b="0"/);
   }
-  // The banner is in front of that text, not behind it.
-  expect(xml).toMatch(/<wp:anchor [^>]*behindDoc="0"[^>]*>(?:(?!<\/wp:anchor>)[\s\S])*image8\.png/);
+  expect(banner.match(/<wps:wsp>/g)?.length).toBe(2); // the dark band and the grey strip
+  for (const value of [src.contact.name, src.contact.phone, src.contact.email, src.contact.location, sampleCv.title]) {
+    expect(banner).toMatch(new RegExp(`>\t?${escapeRegExp(xmlEscape(value))}</w:t>`));
+  }
+});
+
+test("two titles give two banners, each with its own title only, and nothing on page 1 is hidden", async () => {
+  const src = await source;
+  const own = readTemplateCv(src.template, DEMO_CV_NAME);
+  const titles = ["Senior Enterprise Architect", "Senior Data Engineer"];
+  for (const [title, other] of [titles, [...titles].reverse()] as [string, string][]) {
+    const xml = documentXml(renderDocx({ ...own, title }, src));
+    const text = page1Text(xml);
+    expect(text.split(title).length - 1).toBe(1);
+    expect(text).not.toContain(other);
+    expect(text).not.toContain("Internationally Experienced Solution Architect");
+    expect(page1Xml(xml)).not.toContain("<w:vanish");
+  }
 });
 
 test("a role keeps its own block, logo included; a new role copies a block without the logo", async () => {
