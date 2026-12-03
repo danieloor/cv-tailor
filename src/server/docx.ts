@@ -48,6 +48,8 @@ const FOOTER = /– Page \d+$/;
 const isContent = (el: string) => isPara(el) && text(el) !== "" && !FOOTER.test(text(el));
 const isTextRun = (r: string) => r.startsWith("<w:r") && !r.startsWith("<w:rPr") && /<w:t[ >]|<w:tab\b/.test(ownXml(r).replace(/<w:drawing>[\s\S]*?<\/w:drawing>/g, ""));
 const rPrOf = (el: string) => kids(el).find((k) => k.startsWith("<w:rPr")) ?? "";
+// A role's "Achievements:" (or "Achievement:") label paragraph, before its bullets.
+const ACHIEVEMENTS_LABEL = /^Achievements?:$/;
 const isRoleHeading = (p: string) => isContent(p) && /<w:sz w:val="32"/.test(rPrOf(kids(p).find(isTextRun) ?? ""));
 
 /**
@@ -312,7 +314,7 @@ function roleBlock(block: Kids): Block {
   const heading = block.findIndex(isRoleHeading);
   const content = contentOf(block, heading + 1);
   const org = content[0] !== undefined && text(block[content[0]]!).startsWith("|") ? content[0] : null;
-  const body = (org === null ? content : content.slice(1)).filter((i) => !/^Achievements?:$/.test(text(block[i]!)));
+  const body = (org === null ? content : content.slice(1)).filter((i) => !ACHIEVEMENTS_LABEL.test(text(block[i]!)));
   // Bullets go only where the demo has a bullet mark; every other paragraph of the role is its summary.
   return { kids: block, heading, org, summary: body.filter((i) => !isBullet(block[i]!)), bullets: body.filter((i) => isBullet(block[i]!)) };
 }
@@ -555,9 +557,46 @@ function breakBeforeRoles(doc: string): string {
   return replaceBody(doc, p.body.flatMap((k, i) => (i === p.table ? split : [k])));
 }
 
-/** The export's page layout: the real footer in place of the typed ones, and the roles on a new page. */
+/**
+ * Turns keep-with-next and keep-lines-together on for one paragraph. An existing keepNext or
+ * keepLines (the demo's are switched off, w:val="0") is replaced in place; a missing one goes at
+ * the start of the properties, after pStyle, as the schema orders them.
+ */
+export function keepWithNext(p: string): string {
+  const children = kids(p);
+  const at = children.findIndex((k) => k.startsWith("<w:pPr"));
+  if (at < 0) return rebuild(p, ["<w:pPr><w:keepNext /><w:keepLines /></w:pPr>", ...children]);
+  const props = kids(children[at]!).filter((k) => !k.startsWith("<w:keepNext") && !k.startsWith("<w:keepLines"));
+  const style = props[0]?.startsWith("<w:pStyle") ? 1 : 0;
+  const pPr = rebuild(children[at]!, [...props.slice(0, style), "<w:keepNext />", "<w:keepLines />", ...props.slice(style)]);
+  return rebuild(p, children.map((k, i) => (i === at ? pPr : k)));
+}
+
+// The demo kept each role's heading with its text by typed page breaks, which the export removes;
+// its headings, organisation lines and Achievements labels carry keep-with-next switched off (#11).
+// The export switches it on for them and for the logo paragraphs before each heading, so no page
+// ends on one of them. Page 1's row is left as it is.
+function keepRolesTogether(doc: string): string {
+  const p = places(doc);
+  const main = kids(p.mainCell);
+  const keep = new Set<number>();
+  const { prefix, blocks: roles } = blocks(main, 0, sections(main).education, (i) => isRoleHeading(main[i]!));
+  let offset = prefix.length;
+  for (const block of roles) {
+    const b = roleBlock(block);
+    block.forEach((k, i) => {
+      if (i <= b.heading || i === b.org || ACHIEVEMENTS_LABEL.test(text(k))) keep.add(offset + i);
+    });
+    offset += block.length;
+  }
+  const kept = main.map((k, i) => (keep.has(i) && isPara(k) ? keepWithNext(k) : k));
+  return write(p, { profile: p.profileCell, achievements: p.achievementsCell, main: rebuild(p.mainCell, kept) });
+}
+
+/** The export's page layout: the real footer in place of the typed ones, role headings kept with their text, and the roles on a new page. */
 function pageLayout(files: Files, name: string, title: string): void {
   moveFooter(files, name, title);
+  edit(files, "word/document.xml", keepRolesTogether);
   edit(files, "word/document.xml", breakBeforeRoles);
 }
 
@@ -614,7 +653,7 @@ export function fillTemplate(template: Uint8Array, cv: Cv): Uint8Array<ArrayBuff
   return zip(files);
 }
 
-/** Applies the export's page layout (real footer naming `title`, roles on a new page); nothing else changes. */
+/** Applies the export's page layout (real footer naming `title`, role headings kept with their text, roles on a new page); nothing else changes. */
 export function withPageLayout(docx: Uint8Array, name: string, title: string): Uint8Array<ArrayBuffer> {
   const files = unzipSync(docx);
   pageLayout(files, name, title);
