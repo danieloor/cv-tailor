@@ -49,8 +49,18 @@ export function countEvents(db: Database): Record<EventType, number> {
 
 export const [, EXPORTED, INTERVIEWED] = EVENT_TYPES;
 
-/** A CV's title in lists and stats: the JD's first line. */
-export const jdTitle = (jd: string) => (jd.trim().split("\n")[0] ?? "").trim().slice(0, 80);
+/**
+ * A CV's title in Previous CVs and stats: the JD's first line that has letters, with object
+ * (U+FFFC, e.g. an embedded Word object), replacement and other control or format characters removed.
+ * Derived when shown, so CVs saved earlier get it too. "" when no line has letters.
+ */
+export function jdTitle(jd: string): string {
+  for (const raw of jd.split("\n")) {
+    const line = raw.replace(/[￼�]|(?!\s)\p{C}/gu, "").replace(/\s+/g, " ").trim();
+    if (/\p{L}/u.test(line)) return line.slice(0, 80);
+  }
+  return "";
+}
 
 export type CvSummary = { id: number; createdAt: string; title: string; applied: boolean; interviewed: boolean };
 export type CvRecord = { id: number; createdAt: string; jd: string; cv: Cv };
@@ -71,7 +81,7 @@ export function saveCv(db: Database, jd: string, cv: Cv, at = new Date()): { id:
   return { id: row.id, createdAt };
 }
 
-/** Generated CVs, newest first, titled by the JD's first line, with whether each was applied with and interviewed for. */
+/** Generated CVs, newest first, titled by `jdTitle`, with whether each was applied with and interviewed for. */
 export function listCvs(db: Database): CvSummary[] {
   return summaries(db, "");
 }
