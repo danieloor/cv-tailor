@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { strToU8, zipSync } from "fflate";
+import { coveringItem } from "./cv";
 import { sampleCv } from "./fixtures";
 import { coverageReport, docxToMarkdown, jdFileToMarkdown, parseJd, requirementsPrompt } from "./jd";
 
@@ -29,6 +30,7 @@ test("the sample JD docx keeps its bold section headings and their list items, i
   expect(md.indexOf("## General experience required:")).toBeLessThan(md.indexOf("## Required skills:"));
   // A line break inside a paragraph starts a new line instead of gluing two words.
   expect(md).toContain("Duration: 11 months\nLocation: Namur, Belgium");
+  expect(parseJd(md).find((l) => l.text === "Duration: 11 months")?.kind).toBe("fact");
 });
 
 const paragraph = (inner: string, pPr = "") => `<w:p><w:pPr>${pPr}</w:pPr>${inner}</w:p>`;
@@ -60,9 +62,73 @@ test("the coverage report follows the JD: every requirement once, with its bulle
   for (const r of parseJd(MD).filter((l) => l.kind === "requirement")) {
     expect(lines.filter((l) => l.trimStart() === `- ${r.text}`)).toHaveLength(1);
   }
-  expect(report).toContain("- Aligning strategy\n  - Covered: Led Astro.");
-  expect(report).toContain("  - Covered: Honoree of the Microsoft Circle of Excellence");
+  expect(report).toContain("- Aligning strategy\n  - Covered (Career Achievements, item 1): Led Astro.");
+  expect(report).toContain("  - Covered (Career Achievements, item 4): Honoree of the Microsoft Circle of Excellence");
   expect(report).toContain("  - Translating strategy into IT\n    - missing");
   expect(report).not.toContain("As an MCS Consultant");
   expect(lines.filter((l) => l.trim() === "- missing")).toHaveLength(4);
+});
+
+const FACTS_MD = ["Duration: 11 months", "Languages: French & English", "The architect owns the repository.", "## Skills", "- Aligning strategy", "Note: a requirement", "- Governance"].join("\n");
+
+test("'Key: value' lines before the first heading are job facts; the same shape under a heading stays a requirement", () => {
+  expect(parseJd(FACTS_MD)).toEqual([
+    { kind: "fact", text: "Duration: 11 months", n: 1 },
+    { kind: "fact", text: "Languages: French & English", n: 2 },
+    { kind: "requirement", depth: 0, text: "The architect owns the repository.", n: 3 },
+    { kind: "heading", level: 2, text: "Skills" },
+    { kind: "requirement", depth: 0, text: "Aligning strategy", n: 4 },
+    { kind: "requirement", depth: 0, text: "Note: a requirement", n: 5 },
+    { kind: "requirement", depth: 0, text: "Governance", n: 6 },
+  ]);
+  expect(requirementsPrompt(parseJd(FACTS_MD))).toStartWith("R1 (job fact): Duration: 11 months\nR2 (job fact): ");
+});
+
+test("the report opens with the job facts, met or not, and credits any part of the CV, quoting each item once", () => {
+  const cv = {
+    ...sampleCv,
+    languages: ["French: Bilingual", "English: Bilingual"],
+    coverage: [
+      { requirement: 2, bullets: [{ language: 0 }, { language: 1 }] },
+      { requirement: 3, bullets: [{ profile: 0 }, { achievement: 0 }] },
+      { requirement: 4, bullets: [{ expertise: 0 }, { achievement: 0 }] },
+    ],
+  };
+  const report = coverageReport(FACTS_MD, cv);
+  expect(report).toStartWith(
+    "## Job facts\n\n- Duration: 11 months\n- Languages: French & English\n  - Covered (Language skills): French: Bilingual\n  - Covered (Language skills): English: Bilingual\n\n- The architect owns",
+  );
+  expect(report).toContain("- The architect owns the repository.\n  - Covered (Profile, paragraph 1): Architect with 30 years of experience.");
+  expect(report).toContain("  - Covered (Areas of Expertise: Bridging Business and IT): Bridging Business and IT: Both audiences.");
+  const astro = coveringItem(cv, { achievement: 0 })!.text;
+  expect(report.split(astro)).toHaveLength(2);
+  expect(report).toContain(`  - Covered (Career Achievements, item 1): "${astro.split(" ").slice(0, 8).join(" ")}…"`);
+  const lines = report.split("\n");
+  for (const r of parseJd(FACTS_MD)) {
+    if (r.kind !== "heading") expect(lines.filter((l) => l.trimStart() === `- ${r.text}`)).toHaveLength(1);
+  }
+  expect(lines.filter((l) => l.trim() === "- missing")).toHaveLength(2);
+});
+
+test("a pasted JD without headings: only its leading 'Key: value' lines are facts, a later one stays a requirement", () => {
+  const pasted = ["Role: Chief Enterprise Architect", "Duration: 11 months", "Location: Namur, Belgium", "The architect owns the repository.", "Architecture governance: principles, standards and patterns"].join("\n");
+  expect(parseJd(pasted).map((l) => l.kind)).toEqual(["fact", "fact", "fact", "requirement", "requirement"]);
+  expect(coverageReport(pasted, sampleCv)).toContain("- Architecture governance: principles, standards and patterns\n  - missing");
+});
+
+test("one title line may come before the job facts; a second line that is not 'Key: value' ends them", () => {
+  const facts = ["Role: Chief Enterprise Architect", "Duration: 11 months", "Location: Namur, Belgium"];
+  for (const title of ["# Chief Enterprise Architect", "Chief Enterprise Architect"]) {
+    const kinds = parseJd([title, ...facts, "The architect owns the repository.", "Architecture governance: principles, standards and patterns"].join("\n")).map((l) => l.kind);
+    expect(kinds.slice(1)).toEqual(["fact", "fact", "fact", "requirement", "requirement"]);
+  }
+  expect(parseJd(["# Title", "Intro prose", ...facts].join("\n")).map((l) => l.kind)).toEqual(["heading", "requirement", "requirement", "requirement", "requirement"]);
+});
+
+test("a blank line ends the job facts: a 'Key: value' line after it is a requirement", () => {
+  const md = ["Role: Chief Enterprise Architect", "Duration: 11 months", "", "Architecture governance: principles, standards and patterns"].join("\n");
+  expect(parseJd(md).map((l) => l.kind)).toEqual(["fact", "fact", "requirement"]);
+  expect(coverageReport(md, sampleCv)).toContain("- Architecture governance: principles, standards and patterns\n  - missing");
+  // A blank line between the title and the facts does not end them.
+  expect(parseJd("# Chief Enterprise Architect\n\nRole: X\nDuration: 11 months").map((l) => l.kind)).toEqual(["heading", "fact", "fact"]);
 });
