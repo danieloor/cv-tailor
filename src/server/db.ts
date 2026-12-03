@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type { Cv } from "./cv";
+import { storedCv, type Cv } from "./cv";
 
 // Every event the app records, named once. The server writes them and `bun run stats` reads them,
 // so both import this list instead of typing the strings. Add your product's events here.
@@ -60,5 +60,5 @@ export function listCvs(db: Database): CvSummary[] {
 
 export function getCv(db: Database, id: number): CvRecord | null {
   const r = db.query("SELECT id, created_at, jd, cv_json FROM generated_cvs WHERE id = ?").get(id) as { id: number; created_at: string; jd: string; cv_json: string } | null;
-  return r && { id: r.id, createdAt: r.created_at, jd: r.jd, cv: JSON.parse(r.cv_json) };
+  return r && { id: r.id, createdAt: r.created_at, jd: r.jd, cv: storedCv(JSON.parse(r.cv_json)) };
 }

@@ -2,12 +2,14 @@ import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
 import type { Claude } from "./claude";
 import { countEvents, getCv, listCvs, saveCv } from "./db";
+import { renderDocx } from "./docx";
 import { generateCv } from "./generate";
+import type { SourceCv } from "./sourceCv";
 
 export type AppDeps = {
   claude: Claude;
   /** The source CV the generator rewrites; read per request so a missing file is an error, not a crash at startup. */
-  sourceCv: () => Promise<{ name: string; paragraphs: string[] }>;
+  sourceCv: () => Promise<SourceCv>;
 };
 
 // The API. Every route the UI calls lives under /api. /health answers once the app can serve.
@@ -38,6 +40,20 @@ export function createApp(db: Database, deps: AppDeps): Hono {
   app.get("/api/cvs/:id", (c) => {
     const record = getCv(db, Number(c.req.param("id")));
     return record ? c.json(record) : c.json({ error: "not_found", message: "No such CV." }, 404);
+  });
+  app.get("/api/cvs/:id/docx", async (c) => {
+    const record = getCv(db, Number(c.req.param("id")));
+    if (!record) return c.json({ error: "not_found", message: "No such CV." }, 404);
+    let bytes;
+    try {
+      bytes = renderDocx(record.cv, await deps.sourceCv());
+    } catch (e) {
+      return c.json({ error: "failed", message: `Could not build the DOCX: ${(e as Error).message}` }, 500);
+    }
+    return c.body(bytes, 200, {
+      "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "content-disposition": `attachment; filename="CV-${record.id}.docx"`,
+    });
   });
   return app;
 }

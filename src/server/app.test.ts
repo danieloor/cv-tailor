@@ -5,13 +5,16 @@ import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { createApp } from "./app";
 import { fakeClaude, type Claude } from "./claude";
-import { cvHeadings, FIXED_SECTIONS } from "./cv";
-import { listCvs, openDb, recordEvent } from "./db";
-import { sampleCv } from "./fixtures";
+import { cvHeadings, FIXED_SECTIONS, type Cv } from "./cv";
+import { listCvs, openDb, recordEvent, saveCv } from "./db";
+import { sampleCv, sampleReply } from "./fixtures";
+import { DEMO_CV_PATH, readSourceCv } from "./sourceCv";
 
-const source = async () => ({ name: "demo", paragraphs: ["Career Achievements"] });
+// The real demo CV: the DOCX export needs its package as the template.
+const demo = readSourceCv(DEMO_CV_PATH, "demo");
+const source = async () => ({ ...(await demo), paragraphs: ["Career Achievements"] });
 const appWith = (claude: Claude, on = db) => createApp(on, { claude, sourceCv: source });
-const okClaude = fakeClaude({ ok: true, text: "```json\n" + JSON.stringify(sampleCv) + "\n```" });
+const okClaude = fakeClaude({ ok: true, text: "```json\n" + JSON.stringify(sampleReply) + "\n```" });
 const generate = (app: ReturnType<typeof createApp>, jd = "Chief Enterprise Architect\nmore") =>
   app.request("/api/cvs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jd }) });
 
@@ -90,4 +93,37 @@ test("a reply that is not JSON answers 502 and saves nothing", async () => {
 
 test("an empty JD is refused", async () => {
   expect((await generate(appWith(okClaude), "  ")).status).toBe(400);
+});
+
+test("a saved CV downloads as a DOCX attachment; an unknown id is a 404", async () => {
+  const app = appWith(okClaude);
+  const { id } = await (await generate(app)).json();
+  const res = await app.request(`/api/cvs/${id}/docx`);
+  expect(res.status).toBe(200);
+  expect(res.headers.get("content-type")).toBe("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  expect(res.headers.get("content-disposition")).toBe(`attachment; filename="CV-${id}.docx"`);
+  expect(new Uint8Array(await res.arrayBuffer()).slice(0, 2)).toEqual(Uint8Array.from([0x50, 0x4b])); // a zip package
+  const missing = await app.request(`/api/cvs/${id + 1}/docx`);
+  expect(missing.status).toBe(404);
+});
+
+test("a source CV that cannot be read makes the DOCX download a 500 with the reason", async () => {
+  const app = createApp(db, { claude: okClaude, sourceCv: source });
+  const { id } = await (await generate(app)).json();
+  const broken = createApp(db, { claude: okClaude, sourceCv: () => Promise.reject(new Error("gone")) });
+  const res = await broken.request(`/api/cvs/${id}/docx`);
+  expect(res.status).toBe(500);
+  expect((await res.json()).message).toContain("gone");
+});
+
+test("a CV saved before profile, expertise and title existed still opens and exports", async () => {
+  const { intro, title: _, ...rest } = sampleCv;
+  const old = { ...rest, intro: { careerAchievements: intro.careerAchievements } };
+  const { id } = saveCv(db, "Old JD", old as unknown as Cv);
+  const app = appWith(okClaude);
+  const opened = await (await app.request(`/api/cvs/${id}`)).json();
+  expect(opened.cv.intro.expertise).toEqual({ items: [], motto: "" });
+  expect(opened.cv.intro.profile).toEqual([]);
+  const res = await app.request(`/api/cvs/${id}/docx`);
+  expect(res.status).toBe(200);
 });

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FIXED_SECTIONS, roleHeading, type Bullet, type Cv } from "../server/cv";
+import { FIXED_SECTIONS, roleHeading, spans, type Bullet, type Cv } from "../server/cv";
 import type { CvRecord, CvSummary } from "../server/db";
 
 // The first screen: paste a JD, press Generate, read the CV. Previous CVs are listed from the server.
@@ -38,6 +38,20 @@ export function App() {
     setShown(body);
   }
 
+  async function downloadDocx(id: number) {
+    setError(null);
+    try {
+      const res = await fetch(`/api/cvs/${id}/docx`);
+      if (!res.ok) return setError((await res.json().catch(() => ({}))).message ?? "Download failed.");
+      const url = URL.createObjectURL(await res.blob());
+      const a = Object.assign(document.createElement("a"), { href: url, download: `CV-${id}.docx` });
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(`Download failed: ${(e as Error).message}`);
+    }
+  }
+
   return (
     <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 760, margin: "1rem auto", padding: "0 1rem" }}>
       <h1>CV for a job description</h1>
@@ -65,7 +79,14 @@ export function App() {
           </ul>
         </section>
       )}
-      {shown && <CvView cv={shown.cv} />}
+      {shown && (
+        <>
+          <button onClick={() => downloadDocx(shown.id)} style={{ marginTop: "1rem" }}>
+            Download DOCX
+          </button>
+          <CvView cv={shown.cv} />
+        </>
+      )}
     </main>
   );
 }
@@ -75,7 +96,7 @@ function Bullets({ items }: { items: Bullet[] }) {
     <ul>
       {items.map((b, i) => (
         <li key={i}>
-          {b.text}
+          <Rich text={b.text} />
           {b.flagged && <strong title="No source CV backs this bullet"> ⚑ unsourced</strong>}
         </li>
       ))}
@@ -89,15 +110,30 @@ function CvView({ cv }: { cv: Cv }) {
   return (
     <article style={{ borderTop: "1px solid #ccc", marginTop: "1.5rem" }}>
       {cv.intro.profile.map((p, i) => (
-        <p key={i}>{p}</p>
+        <p key={i}>
+          <Rich text={p} />
+        </p>
       ))}
       <h2>{achievements}</h2>
       <Bullets items={cv.intro.careerAchievements} />
+      <h2>Areas of Expertise</h2>
+      {cv.intro.expertise.items.map((item, i) => (
+        <p key={i}>
+          <strong>{item.label}</strong> <Rich text={item.text} />
+        </p>
+      ))}
+      <p>
+        <strong>{cv.intro.expertise.motto}</strong>
+      </p>
       {cv.roles.map((r, i) => (
         <section key={i}>
           <h2>{roleHeading(r)}</h2>
           {!r.condensed && <p>|{r.organisation}|</p>}
-          {r.summary && <p>{r.summary}</p>}
+          {r.summary && (
+            <p style={{ whiteSpace: "pre-line" }}>
+              <Rich text={r.summary} />
+            </p>
+          )}
           <Bullets items={r.bullets} />
         </section>
       ))}
@@ -128,5 +164,14 @@ function List({ items }: { items: string[] }) {
         <li key={i}>{t}</li>
       ))}
     </ul>
+  );
+}
+
+// Emphasis in the CV's text (**like this**) shows bold on screen, as the DOCX highlights it.
+function Rich({ text }: { text: string }) {
+  return (
+    <>
+      {spans(text).map((s, i) => (s.emphasis ? <strong key={i}>{s.text}</strong> : <span key={i}>{s.text}</span>))}
+    </>
   );
 }

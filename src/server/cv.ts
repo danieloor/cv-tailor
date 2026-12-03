@@ -1,13 +1,18 @@
 // The one owner of the CV's fixed shape (Daniel's decision on issue #2): a page-1 intro
-// (profile, Career Achievements), then one entry per role in reverse date order, then
+// (profile, Career Achievements, Areas of Expertise), then one entry per role in reverse date order, then
 // Education, Language skills, Personal details and Passions. The model only fills this shape;
 // the headings and their order come from here. The prompt text sits beside the type so both change together.
 
 export type Bullet = { text: string; sources: string[]; flagged: boolean };
 export type Role = { title: string; dates: string; organisation: string; summary: string; bullets: Bullet[]; condensed: boolean };
 export type Education = { title: string; dates: string; place: string; text: string };
+/** Areas of Expertise on page 1: labelled items ("Bridging Business and IT:" …) and a closing motto. */
+export type Expertise = { items: { label: string; text: string }[]; motto: string };
 export type Cv = {
-  intro: { profile: string[]; careerAchievements: Bullet[] };
+  /** The title the CV presents Daniel with, derived from the JD's role by `titleFor`. */
+  title: string;
+  /** Text in profile, achievements, expertise, summaries and bullets may mark key phrases as **emphasis**. */
+  intro: { profile: string[]; careerAchievements: Bullet[]; expertise: Expertise };
   roles: Role[];
   education: Education[];
   languages: string[];
@@ -27,9 +32,61 @@ export function cvHeadings(cv: Cv): string[] {
   return [achievements, ...cv.roles.map(roleHeading), ...closing];
 }
 
+/** A text split into its plain and **emphasised** parts, in order. */
+export function spans(text: string): { text: string; emphasis: boolean }[] {
+  return text
+    .split(/(\*\*[^*]+\*\*)/)
+    .filter((s) => s !== "")
+    .map((s) => (s.startsWith("**") && s.endsWith("**") && s.length > 4 ? { text: s.slice(2, -2), emphasis: true } : { text: s, emphasis: false }));
+}
+// Page 1 fills by lines, not characters (Daniel's decision on #6): a short paragraph still takes
+// a whole last line. Each page-1 block keeps the demo CV's number of paragraphs (expertise: items,
+// then the motto on one line), and each paragraph aims at the lines of the demo paragraph in its
+// place. A right-column block fits when its total is within one line of the demo's. The profile
+// may be up to one line shorter but never longer: below it the Career Summary is fixed, and a
+// longer profile pushes it off page 1 (seen in LibreOffice). Lines are estimated as
+// ceil(characters / characters per line) for each line of a paragraph ("\n" starts a new one;
+// emphasis markers do not count). Characters per line are calibrated per block on the demo's own
+// paragraphs as LibreOffice lays them out (the expertise labels are bold, so they set fewer per
+// line than the achievements in the same column). The profile takes the lowest value that still
+// reproduces the demo (46 to 49 do), so its estimate errs long rather than short.
+// docx.test.ts checks the estimate against the demo.
+export const PAGE1_LINES = {
+  profile: { charactersPerLine: 46, lines: [5, 5, 4, 5], fewer: 1, more: 0 },
+  careerAchievements: { charactersPerLine: 56, lines: [15, 4, 3, 1], fewer: 1, more: 1 },
+  expertise: { charactersPerLine: 51, lines: [4, 4, 5], fewer: 1, more: 1 },
+} as const;
+type Page1Block = keyof typeof PAGE1_LINES;
+
+/** Estimated lines of one paragraph in a block's column. */
+export function estimateLines(text: string, charactersPerLine: number): number {
+  return text
+    .replace(/\*\*/g, "")
+    .split("\n")
+    .reduce((n, line) => n + Math.max(1, Math.ceil(line.length / charactersPerLine)), 0);
+}
+
+/** Each page-1 block's paragraphs, as the line budget counts them (the motto is not one of them). */
+const page1Paragraphs = (cv: Cv): Record<Page1Block, string[]> => ({
+  profile: cv.intro.profile,
+  careerAchievements: cv.intro.careerAchievements.map((b) => b.text),
+  expertise: cv.intro.expertise.items.map((i) => `${i.label} ${i.text}`),
+});
+
+/** Estimated lines per paragraph of each page-1 block. */
+export function page1Lines(cv: Cv): Record<Page1Block, number[]> {
+  const paragraphs = page1Paragraphs(cv);
+  const lines = (block: Page1Block) => paragraphs[block].map((p) => estimateLines(p, PAGE1_LINES[block].charactersPerLine));
+  return { profile: lines("profile"), careerAchievements: lines("careerAchievements"), expertise: lines("expertise") };
+}
+const sum = (ns: readonly number[]) => ns.reduce((a, b) => a + b, 0);
+const describe = (block: Page1Block) =>
+  `"${block}": ${PAGE1_LINES[block].lines.length} ${block === "expertise" ? "items" : "paragraphs"} of about ${PAGE1_LINES[block].lines.join(", ")} lines (a line holds about ${PAGE1_LINES[block].charactersPerLine} characters${PAGE1_LINES[block].more ? "" : "; never longer"})`;
+
 export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing else, in exactly this shape:
 {
-  "intro": { "profile": [string, ...], "careerAchievements": [Bullet, ...] },
+  "role": string,
+  "intro": { "profile": [string, ...], "careerAchievements": [Bullet, ...], "expertise": { "items": [{ "label": string, "text": string }, ...], "motto": string } },
   "roles": [{ "title": string, "dates": string, "organisation": string, "summary": string, "bullets": [Bullet, ...], "condensed": boolean }, ...],
   "education": [{ "title": string, "dates": string, "place": string, "text": string }, ...],
   "languages": [string, ...],
@@ -37,7 +94,12 @@ export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing els
   "passions": [string, ...]
 }
 where Bullet is { "text": string, "sources": [string, ...], "flagged": boolean }.
+- "role" is the job title the job description is looking for, exactly as the job description names it. Never take it from the CV.
 - "profile" holds the opening paragraphs before Career Achievements.
+- In "careerAchievements" and "expertise", choose and rewrite the items that matter most for the job description.
+- "expertise" is the Areas of Expertise block after Career Achievements: labelled items such as { "label": "Bridging Business and IT:", "text": "As an architect, …" }, and the closing "motto" (in the CV: "Be bold, increment in small steps, fail fast.").
+- In profile paragraphs, achievement and role bullets, role summaries and expertise texts, mark the key phrases the CV highlights with **double asterisks**, as the CV does (for example "As **Lead architect** at Mediagenix").
+- Page 1 must be filled exactly, by lines: ${describe("profile")}; ${describe("careerAchievements")}; ${describe("expertise")}, label included, then the one-line motto. A "\\n" inside a text starts a new line. Make each paragraph longer or shorter to fill its lines; asterisks do not count.
 - "roles" are in reverse date order. A role with a "Title (dates)" heading has condensed false and "organisation" as "Company, Location". The short earlier roles written as "Title at Company, Location" have condensed true and dates "".
 - "sources" names the CV each bullet's facts come from. A bullet with no source must have flagged true.`;
 
@@ -68,15 +130,57 @@ const bullet = (o: Record<string, unknown>, at: string): Bullet => {
   return { text: str(o, "text", at), sources, flagged: sources.length === 0 || o.flagged === true };
 };
 
+const unmarked = (s: string) => s.replace(/\*\*/g, "").trim();
+
+function expertise(v: unknown): Expertise {
+  if (!isObj(v)) throw new Error("intro.expertise must be an object");
+  return {
+    // Labels and the motto are always highlighted whole, so marks inside them are dropped.
+    items: list(v.items, "intro.expertise.items", (o, at) => ({ label: unmarked(str(o, "label", at)), text: str(o, "text", at) })),
+    motto: unmarked(str(v, "motto", "intro.expertise")),
+  };
+}
+
+/** Why page 1 would not fill the demo's lines (the first block off), or null when every block does. */
+export function page1Misfit(cv: Cv): string | null {
+  const estimated = page1Lines(cv);
+  for (const block of ["profile", "careerAchievements", "expertise"] as const) {
+    const { lines: want, fewer, more } = PAGE1_LINES[block];
+    const got = estimated[block];
+    const [min, max] = [sum(want) - fewer, sum(want) + more];
+    if (got.length !== want.length || sum(got) < min || sum(got) > max) {
+      return `"${block}" has ${got.length} paragraphs of about ${got.join(", ")} lines (${sum(got)} in total); it needs ${want.length} paragraphs of about ${want.join(", ")} lines (${min} to ${max} in total)`;
+    }
+  }
+  return null;
+}
+
+/** A CV as stored: rows saved before a field existed get it empty, so they open and export. */
+export function storedCv(json: Record<string, unknown>): Cv {
+  const cv = json as Cv;
+  const intro = (cv.intro ?? {}) as Partial<Cv["intro"]>;
+  return { ...cv, title: cv.title ?? "", intro: { profile: [], careerAchievements: [], expertise: { items: [], motto: "" }, ...intro } };
+}
+
+// The level words a JD's role may already carry, anywhere in it (Daniel's decision on #6).
+const LEVEL = /\b(chief|head|lead|principal|senior|director|vp)\b/i;
+/** The title for a JD's role: the role as it is when it already carries a level word, else "Senior <role>". */
+export function titleFor(role: string): string {
+  const r = role.trim();
+  return LEVEL.test(r) ? r : `Senior ${r}`;
+}
+
 /** Validates model output against the CV shape. */
 export function parseCv(json: unknown): Cv | Error {
   try {
     if (!isObj(json)) throw new Error("the CV must be an object");
     if (!isObj(json.intro)) throw new Error("intro must be an object");
     return {
+      title: titleFor(str(json, "role", "the CV")),
       intro: {
         profile: strings(json.intro.profile, "intro.profile"),
         careerAchievements: list(json.intro.careerAchievements, "intro.careerAchievements", bullet),
+        expertise: expertise(json.intro.expertise),
       },
       roles: list(json.roles, "roles", (o, at) => {
         if (typeof o.condensed !== "boolean") throw new Error(`${at}.condensed must be true or false`);
