@@ -7,9 +7,12 @@ import { createApp } from "./app";
 import { fakeClaude, type Claude } from "./claude";
 import { cvHeadings, FIXED_SECTIONS } from "./cv";
 import { listCvs, openDb, recordEvent } from "./db";
-import { sampleCv, tinyPng } from "./fixtures";
+import { sampleCv } from "./fixtures";
+import { DEMO_CV_PATH, readSourceCv } from "./sourceCv";
 
-const source = async () => ({ name: "demo", paragraphs: ["Career Achievements"], images: { banner: tinyPng, expertise: tinyPng }, contact: { name: "N", phone: "P", email: "E", location: "L" } });
+// The real demo CV: the DOCX export needs its package as the template.
+const demo = readSourceCv(DEMO_CV_PATH, "demo");
+const source = async () => ({ ...(await demo), paragraphs: ["Career Achievements"] });
 const appWith = (claude: Claude, on = db) => createApp(on, { claude, sourceCv: source });
 const okClaude = fakeClaude({ ok: true, text: "```json\n" + JSON.stringify(sampleCv) + "\n```" });
 const generate = (app: ReturnType<typeof createApp>, jd = "Chief Enterprise Architect\nmore") =>

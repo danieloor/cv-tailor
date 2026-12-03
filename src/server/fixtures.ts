@@ -13,9 +13,3 @@ export const sampleCv: Cv = {
   personal: ["Belgian"],
   passions: [],
 };
-
-// A 1×1 PNG, standing in for the source CV's page-1 images.
-export const tinyPng = Uint8Array.from(
-  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="),
-  (ch) => ch.charCodeAt(0),
-);

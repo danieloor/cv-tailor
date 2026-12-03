@@ -1,70 +1,335 @@
-import { Document, HeadingLevel, HorizontalPositionRelativeFrom, ImageRun, Packer, Paragraph, TextWrappingType, VerticalPositionRelativeFrom } from "docx";
-import { FIXED_SECTIONS, roleHeading, type Bullet, type Cv } from "./cv";
-import type { SourceCv } from "./sourceCv";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { roleHeading, FIXED_SECTIONS, type Cv, type Education, type Role } from "./cv";
+import type { Contact } from "./sourceCv";
 
-// The DOCX rendering of a CV, sibling of the web view in src/web/App.tsx. Headings and their
-// order come from cv.ts; the page-1 banner and Areas of Expertise images come from the source CV.
-// Sizes are the demo CV's own drawing extents (EMU / 9525 = px), the banner scaled to the text width.
-const TEXT_WIDTH_PX = 600;
-const BANNER = { width: TEXT_WIDTH_PX, height: Math.round((TEXT_WIDTH_PX * 2434021) / 7598979) };
-const EXPERTISE = { width: Math.round(3743325 / 9525), height: Math.round(561975 / 9525) };
+// The DOCX rendering of a CV, sibling of the web view in src/web/App.tsx (Daniel's decision on #6:
+// the export must look identical to the demo CV). The demo CV package is the template: every part
+// of it is copied as it is, and in word/document.xml only the text of existing paragraphs changes.
+// A list that grows clones its last paragraph; a role that is added copies a whole role block.
+//
+// The demo CV's layout, which this file reads: one table. Its first row is page 1 (profile on the
+// left, Career Achievements on the right); its last row holds the roles, then Education, Language
+// skills, Personal details and Passions, each under its heading paragraph. A role starts at a
+// heading paragraph (first text run 16 pt); a full role has a "|organisation|" paragraph after it,
+// a condensed one does not. The running footers ("… – Page 2") are typed paragraphs; they stay put.
 
-// Page 1 looks like the demo CV: the banner floats in front, and behind it, in the same place, the
-// name, title and contact details sit as real text so an ATS can read them (Daniel's decision).
-// The profile starts below the banner: its spacing covers the banner height (px -> twips is x15)
-// minus the five text lines (~240 twips each) under it.
-const PROFILE_SPACING_TWIPS = BANNER.height * 15 - 5 * 240 + 240;
-const banner = (data: Uint8Array) =>
-  new ImageRun({
-    type: "png",
-    data,
-    transformation: BANNER,
-    floating: {
-      horizontalPosition: { relative: HorizontalPositionRelativeFrom.MARGIN, offset: 0 },
-      verticalPosition: { relative: VerticalPositionRelativeFrom.PARAGRAPH, offset: 0 },
-      wrap: { type: TextWrappingType.NONE },
-      behindDocument: false,
-      allowOverlap: true,
-    },
+type Kids = string[];
+const TAG = /<(\/?)([A-Za-z][\w.-]*:[\w.-]+)\b[^>]*?(\/?)>/g;
+
+/** The direct child elements of one element, as strings. */
+function kids(el: string): Kids {
+  const inner = el.slice(el.indexOf(">") + 1, el.lastIndexOf("</"));
+  const out: Kids = [];
+  let depth = 0;
+  let start = 0;
+  for (const m of inner.matchAll(TAG)) {
+    if (m[1]) {
+      if (--depth === 0) out.push(inner.slice(start, m.index! + m[0].length));
+    } else if (m[3]) {
+      if (depth === 0) out.push(m[0]);
+    } else if (depth++ === 0) start = m.index!;
+  }
+  return out;
+}
+const rebuild = (el: string, children: Kids) => el.slice(0, el.indexOf(">") + 1) + children.join("") + el.slice(el.lastIndexOf("</"));
+
+const isPara = (el: string) => el.startsWith("<w:p ") || el.startsWith("<w:p>");
+const hasDrawing = (el: string) => /<w:drawing|<mc:AlternateContent|<w:pict/.test(el);
+// Text boxes and their fallbacks hold text of their own (Areas of Expertise); it is not the paragraph's.
+const ownXml = (el: string) => el.replace(/<mc:Fallback>[\s\S]*?<\/mc:Fallback>/g, "").replace(/<w:txbxContent>[\s\S]*?<\/w:txbxContent>/g, "");
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const text = (p: string) =>
+  (ownXml(p).match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>/g) ?? [])
+    .map((t) => t.replace(/<[^>]+>/g, "").replace(/&(amp|lt|gt|quot|apos);/g, (_, e: string) => ENTITIES[e]!))
+    .join("")
+    .trim();
+const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const FOOTER = /– Page \d+$/;
+const isContent = (el: string) => isPara(el) && text(el) !== "" && !FOOTER.test(text(el));
+const isTextRun = (r: string) => r.startsWith("<w:r") && !r.startsWith("<w:rPr") && /<w:t[ >]|<w:tab\b/.test(ownXml(r).replace(/<w:drawing>[\s\S]*?<\/w:drawing>/g, ""));
+const rPrOf = (el: string) => kids(el).find((k) => k.startsWith("<w:rPr")) ?? "";
+const isRoleHeading = (p: string) => isContent(p) && /<w:sz w:val="32"/.test(rPrOf(kids(p).find(isTextRun) ?? ""));
+
+/**
+ * Sets a paragraph's text, keeping its properties and every non-text run (drawings, breaks).
+ * Segment i takes the formatting of the paragraph's i-th text run, so "Title " + "(dates)" keeps
+ * the bold title and the light italic dates. Text that is already there is left untouched.
+ */
+function setText(p: string, segments: string[]): string {
+  if (text(p) === segments.join("").trim()) return p;
+  const children = kids(p);
+  const runs = children.filter(isTextRun);
+  const styles = runs.map(rPrOf);
+  const mark = rPrOf(children.find((k) => k.startsWith("<w:pPr")) ?? "");
+  const fresh = segments
+    .filter((s) => s !== "")
+    .map((s, i) => `<w:r>${styles[Math.min(i, styles.length - 1)] ?? mark}<w:t xml:space="preserve">${escape(s)}</w:t></w:r>`)
+    .join("");
+  const first = children.findIndex(isTextRun);
+  const kept = children.filter((k) => !isTextRun(k));
+  if (first < 0) return rebuild(p, [...kept, fresh]);
+  const before = children.slice(0, first).filter((k) => !isTextRun(k));
+  return rebuild(p, [...before, fresh, ...kept.slice(before.length)]);
+}
+
+/** A copy of a template element without what must stay unique or belongs to the original (ids, bookmarks, logos). */
+const copy = (el: string) =>
+  el
+    .replace(/ w14:(paraId|textId)="[^"]*"/g, "")
+    .replace(/<w:bookmark(Start|End)\b[^>]*\/>/g, "")
+    .replace(/<w:r\b[^>]*>(?:(?!<\/w:r>)[\s\S])*?(<w:drawing|<mc:AlternateContent|<w:pict)[\s\S]*?<\/w:r>/g, "");
+
+/**
+ * Puts one text per slot paragraph, in order. Surplus paragraphs go (one holding a drawing stays,
+ * emptied); extra texts clone the last slot paragraph, or `template` when the slot is empty.
+ */
+function fill(children: Kids, slot: number[], texts: string[][], after: number, template?: string): Kids {
+  const out: Kids[] = children.map((k) => [k]);
+  slot.forEach((at, i) => {
+    out[at] = i < texts.length ? [setText(children[at]!, texts[i]!)] : hasDrawing(children[at]!) ? [setText(children[at]!, [])] : [];
   });
-const image = (data: Uint8Array, size: { width: number; height: number }) =>
-  new Paragraph({ children: [new ImageRun({ type: "png", data, transformation: size })] });
-const heading = (text: string, heading: (typeof HeadingLevel)[keyof typeof HeadingLevel] = HeadingLevel.HEADING_1) =>
-  new Paragraph({ text, heading });
-const text = (t: string) => new Paragraph({ text: t });
-// The "⚑ unsourced" marker is on-screen only (Daniel's decision); the exported CV carries the bullet text alone.
-const list = (items: string[]) => items.map((t) => new Paragraph({ text: t, bullet: { level: 0 } }));
-const bullets = (items: Bullet[]) => list(items.map((b) => b.text));
+  const source = slot.length ? children[slot.at(-1)!] : template;
+  if (texts.length > slot.length) {
+    if (!source) throw new Error("the template has no paragraph to copy for this list");
+    const at = slot.at(-1) ?? after;
+    out[at] = [...out[at]!, ...texts.slice(slot.length).map((t) => setText(copy(source), t))];
+  }
+  return out.flat();
+}
+const contentOf = (children: Kids, from = 0, to = children.length) => {
+  const at: number[] = [];
+  for (let i = from; i < to; i++) if (isContent(children[i]!)) at.push(i);
+  return at;
+};
+const lines = (s: string) => (s ? s.split("\n").map((l) => [l]) : []);
 
-export async function renderDocx(cv: Cv, { images, contact }: Pick<SourceCv, "images" | "contact">): Promise<Uint8Array<ArrayBuffer>> {
-  const [achievements, education, languages, personal, passions] = FIXED_SECTIONS;
-  const [firstProfile, ...profile] = cv.intro.profile;
-  const children = [
-    new Paragraph({ children: [banner(images.banner)], text: contact.name }),
-    ...[cv.title, contact.phone, contact.email, contact.location].map(text),
-    new Paragraph({ text: firstProfile ?? "", spacing: { before: PROFILE_SPACING_TWIPS } }),
-    ...profile.map(text),
-    image(images.expertise, EXPERTISE),
-    heading(achievements),
-    ...bullets(cv.intro.careerAchievements),
-    ...cv.roles.flatMap((r) => [
-      heading(roleHeading(r)),
-      ...(r.condensed ? [] : [text(`|${r.organisation}|`)]),
-      ...(r.summary ? [text(r.summary)] : []),
-      ...bullets(r.bullets),
-    ]),
-    heading(education),
-    ...cv.education.flatMap((e) => [
-      heading(e.dates ? `${e.title} (${e.dates})` : e.title, HeadingLevel.HEADING_2),
-      text(`|${e.place}|`),
-      ...(e.text ? [text(e.text)] : []),
-    ]),
-    heading(languages),
-    ...list(cv.languages),
-    heading(personal),
-    ...list(cv.personal),
-    heading(passions),
-    ...list(cv.passions),
+// --- The demo CV's places -------------------------------------------------------------------
+
+type Places = {
+  doc: string;
+  body: Kids;
+  table: number;
+  rows: Kids;
+  profileCell: string;
+  achievementsCell: string;
+  mainCell: string;
+};
+
+function places(doc: string): Places {
+  const bodyEl = doc.slice(doc.indexOf("<w:body"), doc.lastIndexOf("</w:body>") + "</w:body>".length);
+  const body = kids(bodyEl);
+  const table = body.findIndex((k) => k.startsWith("<w:tbl"));
+  const rows = kids(body[table] ?? "<x></x>").filter((k) => k.startsWith("<w:tr"));
+  const cells = (row: string | undefined) => kids(row ?? "<x></x>").filter((k) => k.startsWith("<w:tc"));
+  const [profileCell, achievementsCell] = cells(rows[0]);
+  const [mainCell] = cells(rows.at(-1));
+  if (!profileCell || !achievementsCell || !mainCell) throw new Error("the template CV does not have the demo CV's layout");
+  return { doc, body, table, rows, profileCell, achievementsCell, mainCell };
+}
+
+function write(p: Places, cells: { profile: string; achievements: string; main: string }): string {
+  const rowKids = (row: string) => kids(row);
+  const first = rowKids(p.rows[0]!).map((k) => (k === p.profileCell ? cells.profile : k === p.achievementsCell ? cells.achievements : k));
+  const last = rowKids(p.rows.at(-1)!).map((k) => (k === p.mainCell ? cells.main : k));
+  const rows = [rebuild(p.rows[0]!, first), ...p.rows.slice(1, -1), rebuild(p.rows.at(-1)!, last)];
+  let r = 0;
+  const table = rebuild(p.body[p.table]!, kids(p.body[p.table]!).map((k) => (k.startsWith("<w:tr") ? rows[r++]! : k)));
+  const body = p.body.map((k, i) => (i === p.table ? table : k));
+  const start = p.doc.indexOf("<w:body");
+  const end = p.doc.lastIndexOf("</w:body>") + "</w:body>".length;
+  const bodyEl = p.doc.slice(start, end);
+  return p.doc.slice(0, start) + rebuild(bodyEl, body) + p.doc.slice(end);
+}
+
+// The main cell: roles, then the closing sections, each starting at its heading paragraph.
+function sections(main: Kids) {
+  const [, education, languages, personal, passions] = FIXED_SECTIONS;
+  const at = (heading: string) => {
+    const i = main.findIndex((k) => isPara(k) && text(k) === heading);
+    if (i < 0) throw new Error(`the template CV has no "${heading}" heading`);
+    return i;
+  };
+  return { education: at(education), languages: at(languages), personal: at(personal), passions: at(passions) };
+}
+
+type Block = { kids: Kids; heading: number; org: number | null; summary: number[]; bullets: number[] };
+
+/** Splits [from, to) into blocks that start at each `isStart` paragraph (and the logo paragraphs just before it). */
+function blocks(main: Kids, from: number, to: number, isStart: (i: number) => boolean): { prefix: Kids; blocks: Kids[] } {
+  const starts: number[] = [];
+  for (let i = from; i < to; i++) {
+    if (!isStart(i)) continue;
+    let s = i;
+    while (s - 1 > (starts.at(-1) ?? from - 1) && s - 1 >= from && isPara(main[s - 1]!) && !text(main[s - 1]!) && hasDrawing(main[s - 1]!)) s--;
+    starts.push(s);
+  }
+  return {
+    prefix: main.slice(from, starts[0] ?? to),
+    blocks: starts.map((s, i) => main.slice(s, starts[i + 1] ?? to)),
+  };
+}
+
+const startsOrg = (main: Kids, i: number) => {
+  const next = contentOf(main, i + 1)[0];
+  return next !== undefined && text(main[next]!).startsWith("|");
+};
+
+function roleBlock(block: Kids): Block {
+  const heading = block.findIndex(isRoleHeading);
+  const content = contentOf(block, heading + 1);
+  const org = content[0] !== undefined && text(block[content[0]]!).startsWith("|") ? content[0] : null;
+  const rest = org === null ? content : content.slice(1);
+  if (org === null) return { kids: block, heading, org, summary: rest.slice(0, 1), bullets: rest.slice(1) };
+  const label = rest.findIndex((i) => /^Achievements?:$/.test(text(block[i]!)));
+  const body = label < 0 ? rest : rest.filter((_, i) => i !== label);
+  const split = label >= 0 ? label : Math.max(0, rest.findIndex((i) => block[i]!.includes("<w:numPr>")));
+  return { kids: block, heading, org, summary: body.slice(0, split), bullets: body.slice(split) };
+}
+
+const between = (s: string) => s.replace(/^\|/, "").replace(/\|$/, "");
+const titleAndDates = (s: string) => {
+  const m = s.match(/^(.*?)\s*\(([^()]*)\)$/);
+  return m ? { title: m[1]!, dates: m[2]! } : { title: s, dates: "" };
+};
+
+function readRole(b: Block, source: string): Role {
+  const heading = text(b.kids[b.heading]!);
+  const texts = (slot: number[]) => slot.map((i) => text(b.kids[i]!));
+  const bullets = texts(b.bullets).map((t) => ({ text: t, sources: [source], flagged: false }));
+  if (b.org === null) {
+    const at = heading.indexOf(" at ");
+    return { title: heading.slice(0, at), dates: "", organisation: heading.slice(at + 4), summary: texts(b.summary).join("\n"), bullets, condensed: true };
+  }
+  return { ...titleAndDates(heading), organisation: between(text(b.kids[b.org]!)), summary: texts(b.summary).join("\n"), bullets, condensed: false };
+}
+
+function writeRole(b: Block, role: Role, bulletTemplate: string): Kids {
+  const segments = role.condensed ? [`${role.title} `, "at", ` ${role.organisation}`] : role.dates ? [`${role.title} `, `(${role.dates})`] : [role.title];
+  if (segments.join("") !== roleHeading(role)) throw new Error("the DOCX role heading must match the CV shape's");
+  let k = b.kids.map((p, i) => (i === b.heading ? setText(p, segments) : i === b.org ? setText(p, [`|${role.organisation}|`]) : p));
+  if (role.condensed) return fill(k, [...b.summary, ...b.bullets], [...lines(role.summary), ...role.bullets.map((x) => [x.text])], b.heading, bulletTemplate);
+  // Bullets first, so the summary's indices still point at the same paragraphs.
+  k = fill(k, b.bullets, role.bullets.map((x) => [x.text]), b.summary.at(-1) ?? b.org ?? b.heading, bulletTemplate);
+  return fill(k, b.summary, lines(role.summary), b.org ?? b.heading, b.kids[b.org ?? b.heading]);
+}
+
+function educationBlock(block: Kids) {
+  const content = contentOf(block);
+  return { kids: block, title: content[0]!, place: content[1]!, text: content.slice(2) };
+}
+
+// --- Reading the template as a CV, and writing a CV into it ---------------------------------
+
+/** The demo CV's own content in the CV shape, read from the places the export writes. Exporting it changes nothing. */
+export function readTemplateCv(template: Uint8Array, source: string): Cv {
+  const p = places(strFromU8(unzipSync(template)["word/document.xml"]!));
+  const main = kids(p.mainCell);
+  const s = sections(main);
+  const roles = blocks(main, 0, s.education, (i) => isRoleHeading(main[i]!)).blocks.map((b) => readRole(roleBlock(b), source));
+  const education = blocks(main, s.education + 1, s.languages, (i) => isContent(main[i]!) && startsOrg(main, i)).blocks.map((b): Education => {
+    const e = educationBlock(b);
+    return { ...titleAndDates(text(b[e.title]!)), place: between(text(b[e.place]!)), text: e.text.map((i) => text(b[i]!)).join("\n") };
+  });
+  const list = (from: number, to: number) => contentOf(main, from + 1, to).map((i) => text(main[i]!));
+  const listOf = (cell: string) => contentOf(kids(cell)).map((i) => text(kids(cell)[i]!));
+  return {
+    title: "",
+    intro: { profile: listOf(p.profileCell), careerAchievements: listOf(p.achievementsCell).map((t) => ({ text: t, sources: [source], flagged: false })) },
+    roles,
+    education,
+    languages: list(s.languages, s.personal),
+    personal: list(s.personal, s.passions),
+    passions: list(s.passions, main.length),
+  };
+}
+
+function fillDocument(doc: string, cv: Cv): string {
+  const p = places(doc);
+  const intro = (cell: string, texts: string[]) => {
+    const k = kids(cell);
+    return rebuild(cell, fill(k, contentOf(k), texts.map((t) => [t]), k.length - 1));
+  };
+  const main = kids(p.mainCell);
+  const s = sections(main);
+  const bulletTemplate = main.find((k) => isContent(k) && k.includes("<w:numPr>"))!;
+
+  // Roles: each CV role takes the template block of the same organisation and kind (logo included),
+  // in the CV's order; a role with no such block copies the first block of its kind, without the logo.
+  const parsed = blocks(main, 0, s.education, (i) => isRoleHeading(main[i]!));
+  const templates = parsed.blocks.map(roleBlock);
+  const used = new Set<Block>();
+  const kindOf = (b: Block) => b.org === null;
+  const roles = cv.roles.flatMap((role) => {
+    const key = role.organisation.trim().toLowerCase();
+    let b = templates.find((t) => !used.has(t) && kindOf(t) === role.condensed && readRole(t, "").organisation.trim().toLowerCase() === key);
+    if (b) used.add(b);
+    else {
+      const like = templates.find((t) => kindOf(t) === role.condensed) ?? templates[0]!;
+      b = roleBlock(like.kids.map(copy));
+    }
+    return writeRole(b, role, bulletTemplate);
+  });
+
+  const eduParsed = blocks(main, s.education + 1, s.languages, (i) => isContent(main[i]!) && startsOrg(main, i));
+  const education = cv.education.flatMap((e, i) => {
+    const template = eduParsed.blocks[i] ?? eduParsed.blocks.at(-1)!.map(copy);
+    const b = educationBlock(template);
+    const k = b.kids.map((x, j) => (j === b.title ? setText(x, e.dates ? [`${e.title} `, `(${e.dates})`] : [e.title]) : j === b.place ? setText(x, [`|${e.place}|`]) : x));
+    return fill(k, b.text, lines(e.text), b.place, b.kids[b.place]);
+  });
+
+  const closing = (from: number, to: number, items: string[], template?: string) => {
+    const k = main.slice(from, to);
+    return fill(k, contentOf(k, 1), items.map((t) => [t]), 0, template);
+  };
+  const personalSlot = contentOf(main, s.personal + 1, s.passions);
+  const newMain = [
+    ...parsed.prefix,
+    ...roles,
+    ...main.slice(s.education, s.education + 1),
+    ...eduParsed.prefix,
+    ...education,
+    ...closing(s.languages, s.personal, cv.languages),
+    ...closing(s.personal, s.passions, cv.personal),
+    ...closing(s.passions, main.length, cv.passions, main[personalSlot.at(-1)!]),
   ];
-  return new Uint8Array(await Packer.toBuffer(new Document({ sections: [{ children }] })));
+  return write(p, {
+    profile: intro(p.profileCell, cv.intro.profile),
+    achievements: intro(p.achievementsCell, cv.intro.careerAchievements.map((b) => b.text)),
+    main: rebuild(p.mainCell, newMain),
+  });
+}
+
+/**
+ * The banner on page 1 is a picture in front of the text. The blank paragraphs under it get the
+ * name, title and contact details as real text, so an ATS can read what the picture shows.
+ */
+function addContactLayer(doc: string, title: string, contact: Contact): string {
+  const p = places(doc);
+  const values = [contact.name, title, contact.phone, contact.email, contact.location];
+  const under = p.body.slice(1, 1 + values.length);
+  if (!hasDrawing(p.body[0]!) || under.length < values.length || !under.every(isPara)) throw new Error("the template CV has no banner with blank lines under it");
+  const body = p.body.map((k, i) => (i >= 1 && i <= values.length ? setText(k, [values[i - 1]!]) : k));
+  const start = doc.indexOf("<w:body");
+  const end = doc.lastIndexOf("</w:body>") + "</w:body>".length;
+  return doc.slice(0, start) + rebuild(doc.slice(start, end), body) + doc.slice(end);
+}
+
+function repack(template: Uint8Array, doc: (xml: string) => string): Uint8Array<ArrayBuffer> {
+  const files = unzipSync(template);
+  const xml = files["word/document.xml"];
+  if (!xml) throw new Error("the template CV has no word/document.xml");
+  // Keep the part's byte-order mark: decoding drops it by default.
+  const decoded = new TextDecoder("utf-8", { ignoreBOM: true }).decode(xml);
+  return new Uint8Array(zipSync({ ...files, "word/document.xml": strToU8(doc(decoded)) }));
+}
+
+/** Writes a CV's content into the template's own paragraphs; nothing else in the package changes. */
+export function fillTemplate(template: Uint8Array, cv: Cv): Uint8Array<ArrayBuffer> {
+  return repack(template, (xml) => fillDocument(xml, cv));
+}
+
+/** The exported CV: the template filled with the CV, plus the contact text behind the banner. */
+export function renderDocx(cv: Cv, { template, contact }: { template: Uint8Array; contact: Contact }): Uint8Array<ArrayBuffer> {
+  return repack(template, (xml) => addContactLayer(fillDocument(xml, cv), cv.title, contact));
 }

@@ -46,7 +46,7 @@ export function createApp(db: Database, deps: AppDeps): Hono {
     if (!record) return c.json({ error: "not_found", message: "No such CV." }, 404);
     let bytes;
     try {
-      bytes = await renderDocx(record.cv, await deps.sourceCv());
+      bytes = renderDocx(record.cv, await deps.sourceCv());
     } catch (e) {
       return c.json({ error: "failed", message: `Could not build the DOCX: ${(e as Error).message}` }, 500);
     }
