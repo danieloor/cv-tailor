@@ -124,3 +124,11 @@ test("one title line may come before the job facts; a second line that is not 'K
   }
   expect(parseJd(["# Title", "Intro prose", ...facts].join("\n")).map((l) => l.kind)).toEqual(["heading", "requirement", "requirement", "requirement", "requirement"]);
 });
+
+test("a blank line ends the job facts: a 'Key: value' line after it is a requirement", () => {
+  const md = ["Role: Chief Enterprise Architect", "Duration: 11 months", "", "Architecture governance: principles, standards and patterns"].join("\n");
+  expect(parseJd(md).map((l) => l.kind)).toEqual(["fact", "fact", "requirement"]);
+  expect(coverageReport(md, sampleCv)).toContain("- Architecture governance: principles, standards and patterns\n  - missing");
+  // A blank line between the title and the facts does not end them.
+  expect(parseJd("# Chief Enterprise Architect\n\nRole: X\nDuration: 11 months").map((l) => l.kind)).toEqual(["heading", "fact", "fact"]);
+});

@@ -12,22 +12,27 @@ export type JdLine =
 
 /**
  * The JD's outline: headings; job facts, the unbroken run of "Key: value" lines at its start, after at most one
- * title line (a heading, or a line without a colon) ("Duration: 11 months");
+ * title line (a heading, or a line without a colon) ("Duration: 11 months"); a blank line after a fact ends the run;
  * and every other non-blank line as a requirement. Facts and requirements share one numbering, so Claude can
  * still cover a fact the CV can meet (Languages).
  */
 export function parseJd(markdown: string): JdLine[] {
   const lines: JdLine[] = [];
   let n = 0;
+  // Once a fact is seen, the first line that is not one ends the run, a blank line included.
+  let factsEnded = false;
   for (const raw of markdown.split(/\r?\n/)) {
-    if (raw.trim() === "") continue;
+    if (raw.trim() === "") {
+      factsEnded ||= lines.some((l) => l.kind === "fact");
+      continue;
+    }
     const heading = raw.match(/^\s*(#{1,6})\s+(.*)$/);
     if (heading) {
       lines.push({ kind: "heading", level: heading[1]!.length, text: heading[2]!.trim() });
       continue;
     }
     const titled = lines[0] !== undefined && (lines[0].kind === "heading" || !lines[0].text.includes(":"));
-    if ((titled ? lines.slice(1) : lines).every((l) => l.kind === "fact") && /^[^:]{1,30}:\s+\S/.test(raw.trim())) {
+    if (!factsEnded && (titled ? lines.slice(1) : lines).every((l) => l.kind === "fact") && /^[^:]{1,30}:\s+\S/.test(raw.trim())) {
       lines.push({ kind: "fact", text: raw.trim(), n: ++n });
       continue;
     }
