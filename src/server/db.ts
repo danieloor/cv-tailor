@@ -51,26 +51,28 @@ export const [, EXPORTED, INTERVIEWED] = EVENT_TYPES;
 
 /**
  * A saved CV's title in Previous CVs and stats, derived when shown so CVs saved earlier get it too:
- * the CV's own title (the JD's role, as on the banner) when it has one, else `jdTitle`.
+ * the CV's own title (the JD's role, as on the banner) when it has one, else the JD's first line that
+ * has letters (CVs generated before #3 have no title). Either is cleaned by `readable`.
  */
-export const savedTitle = (cvTitle: string | null, jd: string) => cvTitle?.trim() || jdTitle(jd);
+export const savedTitle = (cvTitle: string | null, jd: string) => jdTitle(`${cvTitle ?? ""}\n${jd}`);
+
+/** The first line of `text` that has letters once `readable`; "" when none has. */
+export function jdTitle(text: string): string {
+  return text.split("\n").map(readable).find((line) => /\p{L}/u.test(line))?.slice(0, 80) ?? "";
+}
 
 /**
- * The title of a CV generated before CVs had one (#3): the JD's first line that has letters, without
- * leading Markdown marks (#, -, *, +, >, "1."), object (U+FFFC, e.g. an embedded Word object),
- * replacement or other control or format characters. "" when no line has letters.
+ * A line without object (U+FFFC, e.g. an embedded Word object), replacement or other control or format
+ * characters, leading Markdown marks (#, -, *, +, >, "1.") or emphasis asterisks.
  */
-export function jdTitle(jd: string): string {
-  for (const raw of jd.split("\n")) {
-    const line = raw
-      .replace(/[\uFFFC\uFFFD]|(?!\s)\p{C}/gu, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .replace(/^(?:[#>*+-]+ |\d+[.)] )+/, "");
-    if (/\p{L}/u.test(line)) return line.slice(0, 80);
-  }
-  return "";
-}
+const readable = (line: string) =>
+  line
+    .replace(/[￼�]|(?!\s)\p{C}/gu, "")
+    .trim()
+    .replace(/^(?:[#>*+-]+\s+|\d+[.)]\s+)+/, "")
+    .replace(/\*+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 
 export type CvSummary = { id: number; createdAt: string; title: string; applied: boolean; interviewed: boolean };
 export type CvRecord = { id: number; createdAt: string; jd: string; cv: Cv };
