@@ -110,3 +110,13 @@ test("a CV stored before coverage existed reads with coverage undefined, not emp
   const { coverage: _, ...old } = sampleCv;
   expect(storedCv(JSON.parse(JSON.stringify(old))).coverage).toBeUndefined();
 });
+
+test("parseCv rejects a role with an empty organisation, naming the role; a stored one heads without a stray 'at'", () => {
+  const reply = JSON.parse(JSON.stringify(sampleReply));
+  reply.roles[1] = { ...reply.roles[1], title: "Captain at Belgian Air Force", organisation: " " };
+  const parsed = parseCv(reply);
+  expect(parsed).toBeInstanceOf(Error);
+  expect((parsed as Error).message).toContain('"Captain at Belgian Air Force"');
+  const roles = sampleCv.roles.map((r) => ({ ...r, organisation: "" }));
+  expect(cvHeadings({ ...sampleCv, roles }).slice(1, 3)).toEqual(["Senior Solution Architect (Jan – Aug 2026)", "Captain"]);
+});

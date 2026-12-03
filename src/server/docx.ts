@@ -338,9 +338,9 @@ function readRole(b: Block, source: string): Role {
 }
 
 function writeRole(b: Block, role: Role, bulletTemplate: string): Kids {
-  const segments = role.condensed ? [`${role.title} `, "at", ` ${role.organisation}`] : role.dates ? [`${role.title} `, `(${role.dates})`] : [role.title];
+  const segments = role.condensed && role.organisation ? [`${role.title} `, "at", ` ${role.organisation}`] : role.condensed ? [role.title] : role.dates ? [`${role.title} `, `(${role.dates})`] : [role.title];
   if (segments.join("") !== roleHeading(role)) throw new Error("the DOCX role heading must match the CV shape's");
-  const k = b.kids.map((p, i) => (i === b.heading ? setText(p, segments) : i === b.org ? setText(p, [`|${role.organisation}|`]) : p));
+  const k = b.kids.map((p, i) => (i === b.heading ? setText(p, segments) : i === b.org ? setText(p, [role.organisation ? `|${role.organisation}|` : ""]) : p));
   const top = b.org ?? b.heading;
   return fill(
     k,

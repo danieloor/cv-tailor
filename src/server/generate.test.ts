@@ -39,3 +39,27 @@ test("the prompt numbers the JD's requirements for coverage", async () => {
   await generateCv(fakeClaude((p) => (prompts.push(p), reply(sampleCv))), source, "## Skills\n- TOGAF\n- ArchiMate");
   expect(prompts[0]).toContain("<requirements>\nR1: TOGAF\nR2: ArchiMate\n</requirements>");
 });
+
+const noOrganisation = (cv: Cv) => {
+  const r = JSON.parse(reply(cv).text);
+  r.roles[1].organisation = "";
+  return { ok: true as const, text: JSON.stringify(r) };
+};
+
+test("a CV in the wrong shape is sent back once with its problem, and the fixed one is used", async () => {
+  const prompts: string[] = [];
+  const claude = fakeClaude((prompt) => (prompts.push(prompt), prompts.length === 1 ? noOrganisation(sampleCv) : reply(sampleCv)));
+  expect(await generateCv(claude, source, "jd")).toEqual({ ok: true, cv: sampleCv });
+  expect(prompts.length).toBe(2);
+  expect(prompts[0]).toContain('"X at Y" is title X and organisation Y');
+  expect(prompts[1]).toContain('("Captain") has an empty "organisation"');
+  expect(prompts[1]).toContain(noOrganisation(sampleCv).text);
+});
+
+test("a CV still in the wrong shape after one retry fails, naming the role", async () => {
+  let calls = 0;
+  const result = await generateCv(fakeClaude(() => (calls++, noOrganisation(sampleCv))), source, "jd");
+  expect(calls).toBe(2);
+  expect(result.ok).toBe(false);
+  expect((result as { message: string }).message).toContain('("Captain") has an empty "organisation"');
+});
