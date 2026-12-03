@@ -56,6 +56,11 @@ test("page1Misfit: each block keeps the demo's paragraph count and its total lin
   expect(page1Misfit(withAchievements(twoMore))).toContain('"careerAchievements"');
   const twoFewer = achievements.map((a, i) => (i === 1 ? { ...a, text: a.text.slice(0, 100) } : a));
   expect(page1Misfit(withAchievements(twoFewer))).toContain('"careerAchievements"');
+  // The profile may be one line shorter, never longer: a longer one pushes the Career Summary off page 1.
+  const profile = sampleCv.intro.profile;
+  const withProfile = (p: string[]) => ({ ...sampleCv, intro: { ...sampleCv.intro, profile: p } });
+  expect(page1Misfit(withProfile(profile.map((p, i) => (i === 0 ? p.slice(0, 180) : p))))).toBeNull();
+  expect(page1Misfit(withProfile(profile.map((p, i) => (i === 0 ? p + "x".repeat(46) : p))))).toContain('"profile"');
   // Short paragraphs count whole lines: the same characters in 3 profile paragraphs is a misfit.
   const [a, b, c, d] = sampleCv.intro.profile;
   expect(page1Misfit({ ...sampleCv, intro: { ...sampleCv.intro, profile: [a!, b!, c! + d!] } })).toContain('"profile" has 3 paragraphs');

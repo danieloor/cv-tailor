@@ -24,7 +24,7 @@ function withoutTypedFooters(xml: string): string {
 // except for exactly the page layout he ruled: the footer change (typed "Page N" paragraphs out,
 // one real footer in) and the page break before the roles (the table split before its last row).
 // The contact text behind the banner is the export's other addition; its own test covers it.
-test("the demo CV filled with its own content differs from the demo only by the footer change and the break before the roles", async () => {
+test("the demo CV filled with its own content differs from the demo only by the footer change and the page break after page 1", async () => {
   const { template, contact } = await source;
   const own = readTemplateCv(template, DEMO_CV_NAME);
   expect(own.roles.length).toBe(10);
@@ -43,8 +43,9 @@ test("the demo CV filled with its own content differs from the demo only by the 
     .replace(/(<w:cols [^>]*\/>)/, "$1<w:titlePg />")
     // The footer sits inside the bottom margin, so the text area keeps the demo's size.
     .replace('w:bottom="548" w:left="0" w:header="720" w:footer="720"', 'w:bottom="548" w:left="0" w:header="720" w:footer="284"');
-  // The roles' row is the outer table's last row; the same table settings open the second table.
-  const rolesRow = [...footered.matchAll(/<w:tr[ >]/g)].at(-1)!.index;
+  // The table is split after page 1's row (its first); the same table settings open the second table.
+  // (page 1's row holds a nested one-row table, so its end is the first row end followed by another row).
+  const rolesRow = footered.search(/<\/w:tr><w:tr[ >]/) + "</w:tr>".length;
   const settings = footered.match(/<w:tbl>(<w:tblPr>[\s\S]*?<\/w:tblPr><w:tblGrid>[\s\S]*?<\/w:tblGrid>)/)![1]!;
   const head = footered.slice(0, rolesRow) + "</w:tbl>";
   const tail = "<w:tbl>" + settings + footered.slice(rolesRow);
@@ -52,7 +53,8 @@ test("the demo CV filled with its own content differs from the demo only by the 
   expect(doc.startsWith(head)).toBe(true);
   expect(doc.endsWith(tail)).toBe(true);
   const between = doc.slice(head.length, doc.length - tail.length);
-  expect(between).toMatch(/^<w:p>(?:(?!<w:p[ >]|<w:t[ >]).)*<w:br w:type="page" \/>(?:(?!<w:p[ >]|<w:t[ >]).)*<\/w:p>$/);
+  // One empty paragraph that starts a new page, and no break run (which would leave page 2 blank).
+  expect(between).toMatch(/^<w:p><w:pPr><w:pageBreakBefore \/>(?:(?!<w:p[ >]|<w:t[ >]|<w:r>).)*<\/w:p>$/);
   expect(text("word/_rels/document.xml.rels", out)).toBe(
     text("word/_rels/document.xml.rels", demo).replace("</Relationships>", '<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml" Id="rIdCvFooter" /></Relationships>'),
   );
@@ -160,14 +162,14 @@ const demoXmlOf = (template: Uint8Array) => new TextDecoder("utf-8", { ignoreBOM
 /** Text of `lines` lines in a column of `perLine` characters, starting with `marked`; `slack` moves it by whole lines. */
 const ofLines = (marked: string, lines: number, perLine: number, slack = 0) => sized(marked, (lines + slack) * perLine - Math.floor(perLine / 3));
 
-/** A tailored page 1 that fills the demo's lines, give or take `slack` lines in one paragraph per block. */
+/** A tailored page 1 that fills the demo's lines, give or take `slack` lines in one paragraph per block (the profile is never longer). */
 function tailoredIntro(slack: number): Cv["intro"] {
   const b = (text: string) => ({ text, sources: ["demo"], flagged: false });
   const { profile, careerAchievements, expertise } = PAGE1_LINES;
   const labels = ["Bridging Business and IT:", "AI for the enterprise:", "Tooling & skills:"];
   return {
     profile: ["I bring **30+ years** of architecture.", "I **modernise** landscapes.", "I bridge business and IT.", "I apply AI across the SDLC."].map((p, i) =>
-      ofLines(p, profile.lines[i]!, profile.charactersPerLine, i === 0 ? slack : 0),
+      ofLines(p, profile.lines[i]!, profile.charactersPerLine, i === 0 ? Math.min(slack, 0) : 0),
     ),
     careerAchievements: ["As **Lead architect** at Mediagenix, led Astro.", "As **MCS Consultant at Microsoft**, delivered ZBB.", "I am an active member of Dynamous.", "Honoree of the **Microsoft Circle of Excellence** award."].map((a, i) =>
       b(i === 3 ? a : ofLines(a, careerAchievements.lines[i]!, careerAchievements.charactersPerLine, i === 1 ? slack : 0)),
@@ -205,7 +207,8 @@ test("page 1 keeps the demo's blocks, emphasis and spacing for tailored texts on
     expect([...order].sort((x, y) => x - y)).toEqual(order);
 
     // Page 2 starts with the roles: the page-1 table ends, a page break, then the roles' table.
-    const pageBreak = xml.indexOf('<w:br w:type="page" />');
+    const pageBreak = xml.indexOf("<w:pageBreakBefore />");
+    expect(xml).not.toContain('<w:br w:type="page" />');
     expect(pageBreak).toBeGreaterThan(at(intro.expertise.motto));
     expect(pageBreak).toBeLessThan(xml.indexOf(own.roles[0]!.title));
     expect(xml.lastIndexOf("</w:tbl>", pageBreak)).toBeGreaterThan(at(intro.expertise.motto));

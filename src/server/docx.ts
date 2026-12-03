@@ -463,11 +463,13 @@ const isTypedFooter = (k: string) => isPara(k) && FOOTER.test(text(k));
 
 // The roles always start page 2 (Daniel's decision on #6). Word lets a table row split across
 // pages, so the roles' row would flow up onto page 1 whenever page 1's columns end early. The
-// export closes the table before that row, puts a page break between, and opens a second table
-// with the same properties for it. The break's paragraph is 1 pt high, so page 2 starts as before.
+// export closes the table after page 1's row, puts a 1 pt paragraph that starts a new page between,
+// and opens a second table with the same properties for the rest (the demo's spacer row, then the
+// roles). Splitting before the roles' row instead left the spacer row as a blank page 2. It is "page break before", not a
+// break run: the demo's page 1 is full, so that paragraph already lands at the top of page 2, and
+// a break run there would leave page 2 blank (seen in LibreOffice).
 const PAGE_BREAK =
-  '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact" /><w:rPr><w:sz w:val="2" /><w:szCs w:val="2" /></w:rPr></w:pPr>' +
-  '<w:r><w:rPr><w:sz w:val="2" /><w:szCs w:val="2" /></w:rPr><w:br w:type="page" /></w:r></w:p>';
+  '<w:p><w:pPr><w:pageBreakBefore /><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact" /><w:rPr><w:sz w:val="2" /><w:szCs w:val="2" /></w:rPr></w:pPr></w:p>';
 
 function breakBeforeRoles(doc: string): string {
   const p = places(doc);
@@ -475,7 +477,7 @@ function breakBeforeRoles(doc: string): string {
   const parts = kids(table);
   const settings = parts.filter((k) => !k.startsWith("<w:tr"));
   const rows = parts.filter((k) => k.startsWith("<w:tr"));
-  const split = [rebuild(table, [...settings, ...rows.slice(0, -1)]), PAGE_BREAK, rebuild(table, [...settings, rows.at(-1)!])];
+  const split = [rebuild(table, [...settings, rows[0]!]), PAGE_BREAK, rebuild(table, [...settings, ...rows.slice(1)])];
   return replaceBody(doc, p.body.flatMap((k, i) => (i === p.table ? split : [k])));
 }
 

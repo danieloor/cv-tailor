@@ -42,15 +42,19 @@ export function spans(text: string): { text: string; emphasis: boolean }[] {
 // Page 1 fills by lines, not characters (Daniel's decision on #6): a short paragraph still takes
 // a whole last line. Each page-1 block keeps the demo CV's number of paragraphs (expertise: items,
 // then the motto on one line), and each paragraph aims at the lines of the demo paragraph in its
-// place; a block fits when its total is within one line of the demo's. Lines are estimated as
+// place. A right-column block fits when its total is within one line of the demo's. The profile
+// may be up to one line shorter but never longer: below it the Career Summary is fixed, and a
+// longer profile pushes it off page 1 (seen in LibreOffice). Lines are estimated as
 // ceil(characters / characters per line) for each line of a paragraph ("\n" starts a new one;
 // emphasis markers do not count). Characters per line are calibrated per block on the demo's own
 // paragraphs as LibreOffice lays them out (the expertise labels are bold, so they set fewer per
-// line than the achievements in the same column). docx.test.ts checks the estimate against the demo.
+// line than the achievements in the same column). The profile takes the lowest value that still
+// reproduces the demo (46 to 49 do), so its estimate errs long rather than short.
+// docx.test.ts checks the estimate against the demo.
 export const PAGE1_LINES = {
-  profile: { charactersPerLine: 48, lines: [5, 5, 4, 5] },
-  careerAchievements: { charactersPerLine: 56, lines: [15, 4, 3, 1] },
-  expertise: { charactersPerLine: 51, lines: [4, 4, 5] },
+  profile: { charactersPerLine: 46, lines: [5, 5, 4, 5], fewer: 1, more: 0 },
+  careerAchievements: { charactersPerLine: 56, lines: [15, 4, 3, 1], fewer: 1, more: 1 },
+  expertise: { charactersPerLine: 51, lines: [4, 4, 5], fewer: 1, more: 1 },
 } as const;
 type Page1Block = keyof typeof PAGE1_LINES;
 
@@ -77,7 +81,7 @@ export function page1Lines(cv: Cv): Record<Page1Block, number[]> {
 }
 const sum = (ns: readonly number[]) => ns.reduce((a, b) => a + b, 0);
 const describe = (block: Page1Block) =>
-  `"${block}": ${PAGE1_LINES[block].lines.length} ${block === "expertise" ? "items" : "paragraphs"} of about ${PAGE1_LINES[block].lines.join(", ")} lines (a line holds about ${PAGE1_LINES[block].charactersPerLine} characters)`;
+  `"${block}": ${PAGE1_LINES[block].lines.length} ${block === "expertise" ? "items" : "paragraphs"} of about ${PAGE1_LINES[block].lines.join(", ")} lines (a line holds about ${PAGE1_LINES[block].charactersPerLine} characters${PAGE1_LINES[block].more ? "" : "; never longer"})`;
 
 export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing else, in exactly this shape:
 {
@@ -141,10 +145,11 @@ function expertise(v: unknown): Expertise {
 export function page1Misfit(cv: Cv): string | null {
   const estimated = page1Lines(cv);
   for (const block of ["profile", "careerAchievements", "expertise"] as const) {
-    const want = PAGE1_LINES[block].lines;
+    const { lines: want, fewer, more } = PAGE1_LINES[block];
     const got = estimated[block];
-    if (got.length !== want.length || Math.abs(sum(got) - sum(want)) > 1) {
-      return `"${block}" has ${got.length} paragraphs of about ${got.join(", ")} lines (${sum(got)} in total); it needs ${want.length} paragraphs of about ${want.join(", ")} lines (${sum(want)} in total, give or take one)`;
+    const [min, max] = [sum(want) - fewer, sum(want) + more];
+    if (got.length !== want.length || sum(got) < min || sum(got) > max) {
+      return `"${block}" has ${got.length} paragraphs of about ${got.join(", ")} lines (${sum(got)} in total); it needs ${want.length} paragraphs of about ${want.join(", ")} lines (${min} to ${max} in total)`;
     }
   }
   return null;
