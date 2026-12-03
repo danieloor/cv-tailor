@@ -103,7 +103,7 @@ The raw material (30 years, spread across 13 past CVs) is rich; the bottleneck i
 - **Proves:** Daniel can judge fit before sending, and the files parse.
 - **Outcome:** a fit view with covered and missing key terms and a 1–10 score with reasoning; DOCX and PDF exports that pass the parse check.
 - **Acceptance:**
-  - [ ] The fit view lists covered and missing JD key terms and a score from 1 to 10 with reasoning.
+  - [ ] The fit view lists covered and missing JD key terms and a score from 1 to 10 with reasoning. (Landed early through #9: a downloadable coverage report in the JD's own structure, each requirement with its covering CV bullets or "missing". The on-screen view and the score are still open.)
   - [ ] A PDF download is offered beside DOCX.
   - [ ] An automated check extracts plain text from both exports and finds every heading, date and bullet in order.
 - **Before the bet's window starts:** Phase 4 is merged and Daniel sends the first application with a CV from the tool.

@@ -37,6 +37,7 @@ export const sampleCv: Cv = {
   languages: ["English"],
   personal: ["Belgian"],
   passions: [],
+  coverage: [],
 };
 
 /** What Claude answers for sampleCv: the JD's role, from which parseCv derives the title. */
