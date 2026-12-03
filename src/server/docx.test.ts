@@ -10,12 +10,19 @@ const entries = (bytes: Uint8Array) => Object.entries(unzipSync(bytes)).map(([na
 const documentXml = (bytes: Uint8Array) => strFromU8(unzipSync(bytes)["word/document.xml"]!);
 
 
-// The typed "… – Page N" paragraphs of the demo CV, cut out of its body as they are.
+// An empty paragraph (no text, no drawing, nothing nested), as a regular expression source.
+const EMPTY = String.raw`<w:p(?: [^>]*)?>(?:(?!<w:p[ >]|<\/w:p>|<w:t[ >]|<w:drawing|<w:pict).)*<\/w:p>`;
+
+// The typed "… – Page N" paragraphs of the demo CV, with the empty paragraphs around each (its
+// hand-made page breaks), cut out of its body as they are.
 function withoutTypedFooters(xml: string): string {
   let out = xml;
   for (const m of [...xml.matchAll(/– Page \d+<\/w:t>/g)].reverse()) {
-    const start = Math.max(out.lastIndexOf("<w:p ", m.index), out.lastIndexOf("<w:p>", m.index));
-    out = out.slice(0, start) + out.slice(out.indexOf("</w:p>", m.index) + "</w:p>".length);
+    let start = Math.max(out.lastIndexOf("<w:p ", m.index), out.lastIndexOf("<w:p>", m.index));
+    let end = out.indexOf("</w:p>", m.index) + "</w:p>".length;
+    for (let before; (before = out.slice(0, start).match(new RegExp(`${EMPTY}$`))); ) start -= before[0].length;
+    for (let after; (after = out.slice(end).match(new RegExp(`^${EMPTY}`))); ) end += after[0].length;
+    out = out.slice(0, start) + out.slice(end);
   }
   return out;
 }
@@ -39,6 +46,8 @@ test("the demo CV filled with its own content differs from the demo only by the 
     if (!["word/document.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"].includes(name)) expect([name, after[name]]).toEqual([name, before[name]]);
   }
   const footered = withoutTypedFooters(text("word/document.xml", demo))
+    // The body ends with an empty 1 pt paragraph, so Word adds no blank last page after the table.
+    .replace("<w:sectPr>", '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact" /><w:rPr><w:sz w:val="2" /><w:szCs w:val="2" /></w:rPr></w:pPr></w:p><w:sectPr>')
     .replace("<w:sectPr>", '<w:sectPr><w:footerReference w:type="default" r:id="rIdCvFooter" />')
     .replace(/(<w:cols [^>]*\/>)/, "$1<w:titlePg />")
     // The footer sits inside the bottom margin, so the text area keeps the demo's size.
@@ -50,6 +59,11 @@ test("the demo CV filled with its own content differs from the demo only by the 
   const head = footered.slice(0, rolesRow) + "</w:tbl>";
   const tail = "<w:tbl>" + settings + footered.slice(rolesRow);
   const doc = text("word/document.xml", out);
+  // The body ends with the empty 1 pt paragraph, then the page settings.
+  expect(doc).toMatch(new RegExp(`${EMPTY}<w:sectPr>(?:(?!<w:p[ >]).)*<\/w:body>`));
+  // No run of more than 2 empty paragraphs is left in the roles' table, where the typed footers were.
+  const rolesTable = doc.slice(doc.indexOf("<w:tbl>", doc.indexOf("<w:pageBreakBefore />")));
+  expect(rolesTable).not.toMatch(new RegExp(`(?:${EMPTY}){3}`));
   expect(doc.startsWith(head)).toBe(true);
   expect(doc.endsWith(tail)).toBe(true);
   const between = doc.slice(head.length, doc.length - tail.length);

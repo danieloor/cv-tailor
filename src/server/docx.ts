@@ -460,6 +460,22 @@ const FOOTER_PART = "word/footer1.xml";
 const FOOTER_REL = "rIdCvFooter";
 const FOOTER_DISTANCE = 284; // twips from the page's bottom edge
 const isTypedFooter = (k: string) => isPara(k) && FOOTER.test(text(k));
+const isEmptyPara = (k: string) => isPara(k) && text(k) === "" && !hasDrawing(k);
+/** Without the typed footer lines and the empty paragraphs around each (the demo's hand-made page breaks). */
+function withoutTypedFooters(children: Kids): Kids {
+  const drop = new Set<number>();
+  children.forEach((k, i) => {
+    if (!isTypedFooter(k)) return;
+    drop.add(i);
+    for (let j = i - 1; j >= 0 && isEmptyPara(children[j]!); j--) drop.add(j);
+    for (let j = i + 1; j < children.length && isEmptyPara(children[j]!); j++) drop.add(j);
+  });
+  return children.filter((_, i) => !drop.has(i));
+}
+// Word adds an empty paragraph after a body that ends with a table, and on a full last page it
+// spills onto a blank one. The export ends the body with its own: empty, 1 pt, no spacing.
+const END_PARAGRAPH =
+  '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact" /><w:rPr><w:sz w:val="2" /><w:szCs w:val="2" /></w:rPr></w:pPr></w:p>';
 
 // The roles always start page 2 (Daniel's decision on #6). Word lets a table row split across
 // pages, so the roles' row would flow up onto page 1 whenever page 1's columns end early. The
@@ -493,8 +509,8 @@ function moveFooter(files: Files, name: string, title: string): void {
     const p = places(doc);
     const main = kids(p.mainCell);
     typed = [...main, ...p.body].find(isTypedFooter);
-    const inCell = write(p, { profile: p.profileCell, achievements: p.achievementsCell, main: rebuild(p.mainCell, main.filter((k) => !isTypedFooter(k))) });
-    const body = places(inCell).body.filter((k) => !isTypedFooter(k));
+    const inCell = write(p, { profile: p.profileCell, achievements: p.achievementsCell, main: rebuild(p.mainCell, withoutTypedFooters(main)) });
+    const body = withoutTypedFooters(places(inCell).body);
     const sectPr = body.at(-1)!;
     if (!sectPr.startsWith("<w:sectPr")) throw new Error("the template CV's body does not end with its page settings");
     const settings = kids(sectPr);
@@ -504,7 +520,7 @@ function moveFooter(files: Files, name: string, title: string): void {
     // page 1 included (measured with LibreOffice). At 284 the footer line fits inside the margin.
     const margins = settings.map((k) => (k.startsWith("<w:pgMar") ? k.replace(/w:footer="\d+"/, `w:footer="${FOOTER_DISTANCE}"`) : k));
     const withFooter = [`<w:footerReference w:type="default" r:id="${FOOTER_REL}" />`, ...margins.slice(0, cols + 1), "<w:titlePg />", ...margins.slice(cols + 1)];
-    return replaceBody(inCell, [...body.slice(0, -1), rebuild(sectPr, withFooter)]);
+    return replaceBody(inCell, [...body.slice(0, -1), END_PARAGRAPH, rebuild(sectPr, withFooter)]);
   });
   if (!typed) throw new Error("the template CV has no typed page footer to take the footer's look from");
   const style = rPrOf(kids(typed).filter(isTextRun).at(-1)!);
