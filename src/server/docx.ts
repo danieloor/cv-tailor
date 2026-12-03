@@ -134,11 +134,13 @@ function write(p: Places, cells: { profile: string; achievements: string; main: 
   const rows = [rebuild(p.rows[0]!, first), ...p.rows.slice(1, -1), rebuild(p.rows.at(-1)!, last)];
   let r = 0;
   const table = rebuild(p.body[p.table]!, kids(p.body[p.table]!).map((k) => (k.startsWith("<w:tr") ? rows[r++]! : k)));
-  const body = p.body.map((k, i) => (i === p.table ? table : k));
-  const start = p.doc.indexOf("<w:body");
-  const end = p.doc.lastIndexOf("</w:body>") + "</w:body>".length;
-  const bodyEl = p.doc.slice(start, end);
-  return p.doc.slice(0, start) + rebuild(bodyEl, body) + p.doc.slice(end);
+  return replaceBody(p.doc, p.body.map((k, i) => (i === p.table ? table : k)));
+}
+
+function replaceBody(doc: string, body: Kids): string {
+  const start = doc.indexOf("<w:body");
+  const end = doc.lastIndexOf("</w:body>") + "</w:body>".length;
+  return doc.slice(0, start) + rebuild(doc.slice(start, end), body) + doc.slice(end);
 }
 
 // The main cell: roles, then the closing sections, each starting at its heading paragraph.
@@ -309,27 +311,77 @@ function addContactLayer(doc: string, title: string, contact: Contact): string {
   const values = [contact.name, title, contact.phone, contact.email, contact.location];
   const under = p.body.slice(1, 1 + values.length);
   if (!hasDrawing(p.body[0]!) || under.length < values.length || !under.every(isPara)) throw new Error("the template CV has no banner with blank lines under it");
-  const body = p.body.map((k, i) => (i >= 1 && i <= values.length ? setText(k, [values[i - 1]!]) : k));
-  const start = doc.indexOf("<w:body");
-  const end = doc.lastIndexOf("</w:body>") + "</w:body>".length;
-  return doc.slice(0, start) + rebuild(doc.slice(start, end), body) + doc.slice(end);
+  return replaceBody(doc, p.body.map((k, i) => (i >= 1 && i <= values.length ? setText(k, [values[i - 1]!]) : k)));
 }
 
-function repack(template: Uint8Array, doc: (xml: string) => string): Uint8Array<ArrayBuffer> {
-  const files = unzipSync(template);
-  const xml = files["word/document.xml"];
-  if (!xml) throw new Error("the template CV has no word/document.xml");
-  // Keep the part's byte-order mark: decoding drops it by default.
-  const decoded = new TextDecoder("utf-8", { ignoreBOM: true }).decode(xml);
-  return new Uint8Array(zipSync({ ...files, "word/document.xml": strToU8(doc(decoded)) }));
+// The demo CV types its page footers ("Daniel Oor – Senior System Architect – Page 2") into the
+// body, so they land mid-page as soon as the roles differ from the demo's. The export removes them
+// and adds a real footer with a PAGE field, in the typed footer's own formatting, carrying the CV's
+// title (Daniel's decision on #6). Page 1 has no footer, as in the demo (titlePg, no first footer).
+const FOOTER_PART = "word/footer1.xml";
+const FOOTER_REL = "rIdCvFooter";
+const isTypedFooter = (k: string) => isPara(k) && FOOTER.test(text(k));
+
+function moveFooter(files: Files, name: string, title: string): void {
+  let typed: string | undefined;
+  edit(files, "word/document.xml", (doc) => {
+    const p = places(doc);
+    const main = kids(p.mainCell);
+    typed = [...main, ...p.body].find(isTypedFooter);
+    const inCell = write(p, { profile: p.profileCell, achievements: p.achievementsCell, main: rebuild(p.mainCell, main.filter((k) => !isTypedFooter(k))) });
+    const body = places(inCell).body.filter((k) => !isTypedFooter(k));
+    const sectPr = body.at(-1)!;
+    if (!sectPr.startsWith("<w:sectPr")) throw new Error("the template CV's body does not end with its page settings");
+    const settings = kids(sectPr);
+    const cols = settings.findIndex((k) => k.startsWith("<w:cols"));
+    const withFooter = [`<w:footerReference w:type="default" r:id="${FOOTER_REL}" />`, ...settings.slice(0, cols + 1), "<w:titlePg />", ...settings.slice(cols + 1)];
+    return replaceBody(inCell, [...body.slice(0, -1), rebuild(sectPr, withFooter)]);
+  });
+  if (!typed) throw new Error("the template CV has no typed page footer to take the footer's look from");
+  const style = rPrOf(kids(typed).filter(isTextRun).at(-1)!);
+  const field = (inner: string) => `<w:r>${style}${inner}</w:r>`;
+  const paragraph = setText(copy(typed), [`${name} – ${title} – Page `]).replace(
+    /<\/w:p>$/,
+    field('<w:fldChar w:fldCharType="begin" />') + field('<w:instrText xml:space="preserve"> PAGE </w:instrText>') + field('<w:fldChar w:fldCharType="separate" />') + field("<w:t>1</w:t>") + field('<w:fldChar w:fldCharType="end" />') + "</w:p>",
+  );
+  files[FOOTER_PART] = strToU8(
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${paragraph}</w:ftr>`,
+  );
+  edit(files, "word/_rels/document.xml.rels", (rels) =>
+    rels.replace("</Relationships>", `<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml" Id="${FOOTER_REL}" /></Relationships>`),
+  );
+  edit(files, "[Content_Types].xml", (types) =>
+    types.replace("</Types>", `<Override PartName="/${FOOTER_PART}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml" /></Types>`),
+  );
 }
+
+type Files = Record<string, Uint8Array>;
+function edit(files: Files, part: string, change: (xml: string) => string): void {
+  const bytes = files[part];
+  if (!bytes) throw new Error(`the template CV has no ${part}`);
+  // Keep the part's byte-order mark: decoding drops it by default.
+  files[part] = strToU8(change(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)));
+}
+const zip = (files: Files) => new Uint8Array(zipSync(files));
 
 /** Writes a CV's content into the template's own paragraphs; nothing else in the package changes. */
 export function fillTemplate(template: Uint8Array, cv: Cv): Uint8Array<ArrayBuffer> {
-  return repack(template, (xml) => fillDocument(xml, cv));
+  const files = unzipSync(template);
+  edit(files, "word/document.xml", (xml) => fillDocument(xml, cv));
+  return zip(files);
 }
 
-/** The exported CV: the template filled with the CV, plus the contact text behind the banner. */
+/** Replaces the typed page footers with a real footer naming `title`; nothing else changes. */
+export function withFooter(docx: Uint8Array, name: string, title: string): Uint8Array<ArrayBuffer> {
+  const files = unzipSync(docx);
+  moveFooter(files, name, title);
+  return zip(files);
+}
+
+/** The exported CV: the template filled with the CV, its real footer, and the contact text behind the banner. */
 export function renderDocx(cv: Cv, { template, contact }: { template: Uint8Array; contact: Contact }): Uint8Array<ArrayBuffer> {
-  return repack(template, (xml) => addContactLayer(fillDocument(xml, cv), cv.title, contact));
+  const files = unzipSync(fillTemplate(template, cv));
+  moveFooter(files, contact.name, cv.title);
+  edit(files, "word/document.xml", (xml) => addContactLayer(xml, cv.title, contact));
+  return zip(files);
 }
