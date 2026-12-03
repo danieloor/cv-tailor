@@ -109,3 +109,9 @@ test("the report opens with the job facts, met or not, and credits any part of t
   }
   expect(lines.filter((l) => l.trim() === "- missing")).toHaveLength(2);
 });
+
+test("a pasted JD without headings: only its leading 'Key: value' lines are facts, a later one stays a requirement", () => {
+  const pasted = ["Role: Chief Enterprise Architect", "Duration: 11 months", "Location: Namur, Belgium", "The architect owns the repository.", "Architecture governance: principles, standards and patterns"].join("\n");
+  expect(parseJd(pasted).map((l) => l.kind)).toEqual(["fact", "fact", "fact", "requirement", "requirement"]);
+  expect(coverageReport(pasted, sampleCv)).toContain("- Architecture governance: principles, standards and patterns\n  - missing");
+});
