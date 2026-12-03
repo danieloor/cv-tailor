@@ -88,17 +88,25 @@ test("the export keeps every role heading, organisation line and Achievements la
   const own = readTemplateCv(template, DEMO_CV_NAME);
   const filled = fillTemplate(template, own);
   const doc = documentXml(withPageLayout(filled, contact.name, "Senior Enterprise Architect"));
-  const rolesTable = doc.slice(doc.indexOf("<w:tbl>", doc.indexOf("<w:pageBreakBefore />")), doc.indexOf(">Education<"));
+  const rolesTable = doc.slice(doc.indexOf("<w:tbl>", doc.indexOf("<w:pageBreakBefore />")));
   const rows = rolesTable.match(/<w:tr[ >](?:(?!<\/w:tr>).)*<\/w:tr>/g)!;
-  const paragraphsOf = (xml: string) => xml.match(/<w:p[ >](?:(?!<\/w:p>).)*<\/w:p>/g) ?? [];
+  const paragraphsOf = (xml: string): string[] => xml.match(/<w:p[ >](?:(?!<\/w:p>).)*<\/w:p>/g) ?? [];
   const paras = paragraphsOf(rolesTable);
   const plain = (p: string) => (p.match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>/g) ?? []).map((t) => t.replace(/<[^>]+>/g, "")).join("").trim();
-  // Kept: the paragraph shares an unsplittable row with a paragraph after it.
+  // Kept: the paragraph shares an unsplittable row with a paragraph with text after it.
   const rowOf = (p: string) => rows.find((r) => r.includes(p))!;
-  const kept = (p: string) => rowOf(p).includes("<w:cantSplit />") && paragraphsOf(rowOf(p)).at(-1) !== p;
+  const kept = (p: string) => {
+    const row = paragraphsOf(rowOf(p));
+    return rowOf(p).includes("<w:cantSplit />") && row.slice(row.indexOf(p) + 1).some((q) => plain(q) !== "");
+  };
   const headings = own.roles.map((r) => (r.condensed ? `${r.title} at ${r.organisation}` : r.dates ? `${r.title} (${r.dates})` : r.title));
-  const mustKeep = paras.filter((p) => headings.includes(plain(p)) || plain(p).startsWith("|") || /^Achievements?:$/.test(plain(p)));
-  expect(mustKeep.length).toBeGreaterThan(own.roles.length * 2);
+  const closing = ["Education", "Language skills", "Personal details", "Passions"];
+  const roleParas = paras.slice(0, paras.findIndex((p) => plain(p) === "Education"));
+  const mustKeep = [
+    ...roleParas.filter((p) => headings.includes(plain(p)) || plain(p).startsWith("|") || /^Achievements?:$/.test(plain(p))),
+    ...paras.filter((p) => closing.includes(plain(p))),
+  ].filter((p) => paras.slice(paras.indexOf(p) + 1).some((q) => plain(q) !== "")); // the demo's Passions is last, with nothing after it
+  expect(mustKeep.length).toBeGreaterThan(own.roles.length * 2 + closing.length - 1);
   for (const p of mustKeep) expect([plain(p), kept(p)]).toEqual([plain(p), true]);
   // Every paragraph has a row of its own unless it is kept; bullets are not kept with the next paragraph.
   expect(rows.length).toBeGreaterThan(50);

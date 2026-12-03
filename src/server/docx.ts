@@ -562,13 +562,16 @@ function breakBeforeRoles(doc: string): string {
 // and between table rows (both measured on #11); it does not split a row marked cantSplit.
 // So the export gives the roles' cell one row per paragraph, all with the demo row's settings and
 // its borderless cell, and puts each role's logo paragraphs, heading and organisation line, and
-// each Achievements label, in one unsplittable row with the paragraph after them. Page 1's row is
+// each Achievements label, and each closing section's heading (Education, Language skills, …),
+// in one unsplittable row with the paragraph after them. Page 1's row is
 // left as it is.
 function rolesAsRows(doc: string): string {
   const p = places(doc);
   const main = kids(p.mainCell);
-  const withNext = new Set<number>();
-  const { prefix, blocks: roles } = blocks(main, 0, sections(main).education, (i) => isRoleHeading(main[i]!));
+  const s = sections(main);
+  // The closing sections' headings too: splitting the cell lets one of them end a page as well.
+  const withNext = new Set<number>([s.education, s.languages, s.personal, s.passions]);
+  const { prefix, blocks: roles } = blocks(main, 0, s.education, (i) => isRoleHeading(main[i]!));
   let offset = prefix.length;
   for (const block of roles) {
     const b = roleBlock(block);
