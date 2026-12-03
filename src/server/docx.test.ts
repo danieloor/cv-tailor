@@ -152,43 +152,43 @@ const emptyParagraphs = (xml: string) => (xml.match(/<w:p[ >](?:(?!<\/w:p>)[\s\S
 const plainLength = (s: string) => s.replace(/\*\*/g, "").length;
 const sized = (marked: string, n: number) => `${marked} ${"z".repeat(Math.max(0, n - plainLength(marked) - 1))}`;
 const demoXmlOf = (template: Uint8Array) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(unzipSync(template)["word/document.xml"]);
-const profileCell = (xml: string) => xml.slice(xml.indexOf("<w:tc>", xml.indexOf("<w:tr")), xml.indexOf("</w:tc>", xml.indexOf("<w:tr")) + 7);
 
-/** A tailored page 1 whose right column has `share` of the demo's characters (the budget allows 90-100%). */
-function tailoredIntro(share: number): Cv["intro"] {
+/**
+ * A tailored page 1 with `share` of the demo's characters per block (the budget allows 90-100%)
+ * and `items` of each block's demo items: which items stay is the model's choice.
+ */
+function tailoredIntro(share: number, items: number): Cv["intro"] {
   const b = (text: string) => ({ text, sources: ["demo"], flagged: false });
-  const each = Math.floor((PAGE1_BUDGET.careerAchievements.characters * share) / 4);
-  const labels = ["Bridging Business and IT:", "AI for the enterprise:", "Tooling & skills:"];
+  const achievements = ["As **Lead architect** at Mediagenix, led Astro.", "As **MCS Consultant at Microsoft**, delivered ZBB.", "I am an active member of Dynamous, focused on **AI-driven software development**."].slice(0, items - 1);
+  achievements.push("Honoree of the **Microsoft Circle of Excellence** award.");
+  const each = Math.floor((PAGE1_BUDGET.careerAchievements * share) / achievements.length);
+  const labels = ["Bridging Business and IT:", "AI for the enterprise:", "Tooling & skills:"].slice(0, items - 1);
   const motto = "Be bold, increment in small steps, fail fast.";
-  const textEach = Math.floor((PAGE1_BUDGET.expertise.characters * share - labels.join("").length - motto.length) / 3);
+  const textEach = Math.floor((PAGE1_BUDGET.expertise * share - labels.join("").length - motto.length) / labels.length);
+  const profile = ["I bring **30+ years** of architecture.", "I **modernise** landscapes.", "I bridge business and IT."].slice(0, items - 1);
+  const profileEach = Math.floor((PAGE1_BUDGET.profile * share) / profile.length);
   return {
-    careerAchievements: [
-      b(sized("As **Lead architect** at Mediagenix, led Astro.", each)),
-      b(sized("As **MCS Consultant at Microsoft**, delivered ZBB.", each)),
-      b(sized("I am an active member of Dynamous, focused on **AI-driven software development**.", each)),
-      b(sized("Honoree of the **Microsoft Circle of Excellence** award.", each)),
-    ],
+    profile: profile.map((p) => sized(p, profileEach)),
+    careerAchievements: achievements.map((a) => b(sized(a, each))),
     expertise: { items: labels.map((label, i) => ({ label, text: sized(`**Key ${i}** text.`, textEach) })), motto },
   };
 }
 
-test("page 1 keeps the demo's profile, blocks, emphasis and spacing for tailored texts at both ends of the budget", async () => {
+test("page 1 keeps the demo's blocks, emphasis and spacing for tailored texts at both ends of the budget, with fewer or all items", async () => {
   const src = await source;
   const demoXml = demoXmlOf(src.template);
   const own = readTemplateCv(src.template, DEMO_CV_NAME);
-  for (const share of [0.91, 1]) {
-    const intro = tailoredIntro(share);
+  for (const [share, items] of [[0.91, 3], [1, 4]] as const) {
+    const intro = tailoredIntro(share, items);
     const cv: Cv = { ...own, title: "Chief Enterprise Architect", intro };
     expect([share, page1Misfit(cv)]).toEqual([share, null]); // within the page-1 budget
     const xml = documentXml(renderDocx(cv, src));
 
-    // The profile (left column) is the demo's own, verbatim, highlights included.
-    expect(profileCell(xml)).toBe(profileCell(demoXml));
-
-    // Block order: Career Achievements, all four items (Dynamous included), the Areas of Expertise graphic, its items and motto, then the first role.
+    // Block order: the tailored profile, Career Achievements, its items, the Areas of Expertise graphic, its items and motto, then the first role.
     const at = (s: string) => xml.indexOf(`>${xmlEscape(s)}</w:t>`);
     const graphic = xml.indexOf('name="image9.png"');
     const order = [
+      ...intro.profile.map((p) => at(spans(p)[0]!.text)),
       xml.indexOf(">Career Achievements<"),
       ...intro.careerAchievements.map((a) => at(spans(a.text)[0]!.text)),
       graphic,
@@ -198,7 +198,6 @@ test("page 1 keeps the demo's profile, blocks, emphasis and spacing for tailored
     ];
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((x, y) => x - y)).toEqual(order);
-    expect(xml).toContain(">I am an active member of Dynamous, focused on </w:t>");
 
     // Page 2 starts with the roles: the page-1 table ends, a page break, then the roles' table.
     const pageBreak = xml.indexOf('<w:br w:type="page" />');
@@ -212,6 +211,7 @@ test("page 1 keeps the demo's profile, blocks, emphasis and spacing for tailored
 
     // Emphasis is written with the demo's own highlight formatting for each block.
     expect(runStyle(xml, "Microsoft Circle of Excellence")).toBe(runStyle(demoXml, "Microsoft Circle of Excellence"));
+    expect(runStyle(xml, "30+ years")).toBe(runStyle(demoXml, "30+ years of experience"));
     for (const item of intro.expertise.items) expect(runStyle(xml, item.label)).toBe(runStyle(demoXml, "AI across the full SDLC:"));
     expect(runStyle(xml, intro.expertise.motto)).toBe(runStyle(demoXml, intro.expertise.motto));
 

@@ -8,6 +8,7 @@ const achievement = (text: string) => ({ text: pad(text, 275), sources: ["demo"]
 export const sampleCv: Cv = {
   title: "Chief Enterprise Architect",
   intro: {
+    profile: [pad("Architect with **30 years** of experience.", 380), pad("I **modernise** landscapes.", 380)],
     careerAchievements: [
       achievement("Led **Astro**."),
       achievement("As an MCS Consultant at Microsoft."),

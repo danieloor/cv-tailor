@@ -184,7 +184,7 @@ function writeExpertise(p: string, expertise: Expertise): string {
   const drawing = children.findIndex(isDrawingRun);
   const tail = children.slice(drawing + 1);
   const { plain, highlight } = styles(tail, markOf(children));
-  const lines = [...expertise.items.map((i) => `**${i.label}** ${i.text}`), `**${expertise.motto}**`];
+  const lines = [...expertise.items.map((i) => `**${i.label}** ${i.text}`), ...(expertise.motto ? [`**${expertise.motto}**`] : [])];
   return rebuild(p, [...children.slice(0, drawing + 1), lines.map((l) => runsFor(l, plain, highlight)).join("<w:r><w:br /></w:r>")]);
 }
 
@@ -369,6 +369,7 @@ export function readTemplateCv(template: Uint8Array, source: string): Cv {
   return {
     title: "",
     intro: {
+      profile: listOf(p.profileCell),
       careerAchievements: listOf(p.achievementsCell).map((t) => ({ text: t, sources: [source], flagged: false })),
       expertise: readExpertise(expertiseParagraph(p.achievementsCell)),
     },
@@ -433,7 +434,7 @@ function fillDocument(doc: string, cv: Cv): string {
     ...closing(s.passions, main.length, cv.passions, main[personalSlot.at(-1)!]),
   ];
   return write(p, {
-    profile: p.profileCell, // the demo's own profile, never tailored (Daniel's decision on #6)
+    profile: intro(p.profileCell, cv.intro.profile),
     achievements: rebuild(achievements, kids(achievements).map((k) => (k === graphic ? writeExpertise(k, cv.intro.expertise) : k))),
     main: rebuild(p.mainCell, newMain),
   });

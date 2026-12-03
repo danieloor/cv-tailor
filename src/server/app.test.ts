@@ -5,8 +5,8 @@ import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { createApp } from "./app";
 import { fakeClaude, type Claude } from "./claude";
-import { cvHeadings, FIXED_SECTIONS } from "./cv";
-import { listCvs, openDb, recordEvent } from "./db";
+import { cvHeadings, FIXED_SECTIONS, type Cv } from "./cv";
+import { listCvs, openDb, recordEvent, saveCv } from "./db";
 import { sampleCv, sampleReply } from "./fixtures";
 import { DEMO_CV_PATH, readSourceCv } from "./sourceCv";
 
@@ -114,4 +114,16 @@ test("a source CV that cannot be read makes the DOCX download a 500 with the rea
   const res = await broken.request(`/api/cvs/${id}/docx`);
   expect(res.status).toBe(500);
   expect((await res.json()).message).toContain("gone");
+});
+
+test("a CV saved before profile, expertise and title existed still opens and exports", async () => {
+  const { intro, title: _, ...rest } = sampleCv;
+  const old = { ...rest, intro: { careerAchievements: intro.careerAchievements } };
+  const { id } = saveCv(db, "Old JD", old as unknown as Cv);
+  const app = appWith(okClaude);
+  const opened = await (await app.request(`/api/cvs/${id}`)).json();
+  expect(opened.cv.intro.expertise).toEqual({ items: [], motto: "" });
+  expect(opened.cv.intro.profile).toEqual([]);
+  const res = await app.request(`/api/cvs/${id}/docx`);
+  expect(res.status).toBe(200);
 });
