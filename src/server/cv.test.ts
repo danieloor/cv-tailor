@@ -88,3 +88,19 @@ test("a CV stored before profile, expertise or title existed reads with them emp
   expect(old.title).toBe("");
   expect(storedCv(JSON.parse(JSON.stringify(sampleCv)))).toEqual(sampleCv);
 });
+
+test("coverage keeps only refs to bullets the CV has, merging entries for the same requirement", () => {
+  const coverage = [
+    { requirement: 1, bullets: [{ achievement: 0 }, { achievement: 9 }, { role: 0, bullet: 0 }] },
+    { requirement: 1, bullets: [{ achievement: 2 }, { achievement: 0 }] },
+    { requirement: 2, bullets: [{ achievement: 7 }] },
+  ];
+  const cv = parseCv({ ...sampleReply, coverage }) as Cv;
+  expect(cv.coverage).toEqual([{ requirement: 1, bullets: [{ achievement: 0 }, { achievement: 2 }] }]);
+  expect(parseCv({ ...sampleReply, coverage: [{ requirement: "R1", bullets: [] }] })).toBeInstanceOf(Error);
+});
+
+test("a CV stored before coverage existed reads with coverage undefined, not empty", () => {
+  const { coverage: _, ...old } = sampleCv;
+  expect(storedCv(JSON.parse(JSON.stringify(old))).coverage).toBeUndefined();
+});

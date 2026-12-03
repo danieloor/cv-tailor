@@ -4,6 +4,7 @@ import type { Claude } from "./claude";
 import { countEvents, getCv, listCvs, saveCv } from "./db";
 import { renderDocx } from "./docx";
 import { generateCv } from "./generate";
+import { coverageReport, jdFileToMarkdown } from "./jd";
 import type { SourceCv } from "./sourceCv";
 
 export type AppDeps = {
@@ -17,6 +18,15 @@ export function createApp(db: Database, deps: AppDeps): Hono {
   const app = new Hono();
   app.get("/health", (c) => c.text("ok"));
   app.get("/api/events/count", (c) => c.json(countEvents(db)));
+
+  // An uploaded JD (.docx or .md) as Markdown for the textarea; nothing is saved.
+  app.post("/api/jd/file", async (c) => {
+    const file = (await c.req.parseBody().catch(() => ({}) as Record<string, unknown>))["file"];
+    if (!(file instanceof File)) return c.json({ error: "bad_request", message: "Choose a .docx or .md file." }, 400);
+    const markdown = jdFileToMarkdown(file.name, new Uint8Array(await file.arrayBuffer()));
+    if (markdown instanceof Error) return c.json({ error: "bad_request", message: markdown.message }, 400);
+    return c.json({ markdown });
+  });
 
   app.post("/api/cvs", async (c) => {
     const body = await c.req.json().catch(() => ({}));
@@ -53,6 +63,17 @@ export function createApp(db: Database, deps: AppDeps): Hono {
     return c.body(bytes, 200, {
       "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       "content-disposition": `attachment; filename="CV-${record.id}.docx"`,
+    });
+  });
+  app.get("/api/cvs/:id/coverage", (c) => {
+    const record = getCv(db, Number(c.req.param("id")));
+    if (!record) return c.json({ error: "not_found", message: "No such CV." }, 404);
+    if (record.cv.coverage === undefined) {
+      return c.json({ error: "no_coverage", message: "This CV was generated before coverage was recorded; generate it again." }, 409);
+    }
+    return c.body(coverageReport(record.jd, record.cv), 200, {
+      "content-type": "text/markdown; charset=utf-8",
+      "content-disposition": `attachment; filename="coverage-${record.id}.md"`,
     });
   });
   return app;

@@ -33,3 +33,9 @@ test("a CV that fits page 1 is asked for once", async () => {
   expect(await generateCv(fakeClaude(() => (calls++, reply(sampleCv))), source, "jd")).toEqual({ ok: true, cv: sampleCv });
   expect(calls).toBe(1);
 });
+
+test("the prompt numbers the JD's requirements for coverage", async () => {
+  const prompts: string[] = [];
+  await generateCv(fakeClaude((p) => (prompts.push(p), reply(sampleCv))), source, "## Skills\n- TOGAF\n- ArchiMate");
+  expect(prompts[0]).toContain("<requirements>\nR1: TOGAF\nR2: ArchiMate\n</requirements>");
+});

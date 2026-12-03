@@ -1,5 +1,6 @@
 import { CV_JSON_INSTRUCTIONS, page1Misfit, parseCv, type Cv } from "./cv";
 import type { Claude, ClaudeFailure } from "./claude";
+import { parseJd, requirementsPrompt } from "./jd";
 
 /** Has Claude rewrite the source CV for one JD, in the fixed CV shape. */
 export async function generateCv(claude: Claude, source: { name: string; paragraphs: string[] }, jd: string): Promise<{ ok: true; cv: Cv } | ClaudeFailure> {
@@ -8,6 +9,7 @@ export async function generateCv(claude: Claude, source: { name: string; paragra
     "Use only facts that are in the CV; never invent any. Use the job description's wording where it fits the facts.",
     "Keep every role, in reverse date order; you may shorten what each says.",
     `Put "${source.name}" in "sources" for every bullet taken from the CV.`,
+    "The job description's requirements are numbered in <requirements>; record in \"coverage\" which of your bullets cover each one.",
     "",
     CV_JSON_INSTRUCTIONS,
     "",
@@ -18,6 +20,10 @@ export async function generateCv(claude: Claude, source: { name: string; paragra
     "<job_description>",
     jd,
     "</job_description>",
+    "",
+    "<requirements>",
+    requirementsPrompt(parseJd(jd)),
+    "</requirements>",
   ].join("\n");
   const first = await ask(claude, prompt);
   if (!first.ok) return first;
