@@ -6,7 +6,8 @@ import type { Database } from "bun:sqlite";
 import { createApp } from "./app";
 import { fakeClaude, type Claude } from "./claude";
 import { cvHeadings, FIXED_SECTIONS, type Cv } from "./cv";
-import { listCvs, openDb, recordEvent, saveCv } from "./db";
+import { Database as Sqlite } from "bun:sqlite";
+import { listApplications, listCvs, openDb, recordEvent, saveCv } from "./db";
 import { sampleCv, sampleReply } from "./fixtures";
 import { DEMO_CV_PATH, readSourceCv } from "./sourceCv";
 
@@ -38,17 +39,17 @@ test("health answers ok", async () => {
 });
 
 test("events are counted by type, with zeros for types not seen", async () => {
-  expect(await (await appWith(okClaude).request("/api/events/count")).json()).toEqual({ opened: 0 });
+  expect(await (await appWith(okClaude).request("/api/events/count")).json()).toEqual({ opened: 0, exported: 0, interviewed: 0 });
   recordEvent(db, "opened");
   recordEvent(db, "opened");
-  expect(await (await appWith(okClaude).request("/api/events/count")).json()).toEqual({ opened: 2 });
+  expect(await (await appWith(okClaude).request("/api/events/count")).json()).toEqual({ opened: 2, exported: 0, interviewed: 0 });
 });
 
 test("stats prints the same format with no database at all", () => {
   const empty = mkdtempSync(join(tmpdir(), "stats-test-"));
   try {
     const p = Bun.spawnSync(["bun", "scripts/stats.ts"], { env: { ...process.env, DATA_DIR: empty }, stdout: "pipe" });
-    expect(p.stdout.toString().trim()).toBe("opened 0");
+    expect(p.stdout.toString().trim()).toBe("applications: 0  interviews: 0");
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
@@ -163,4 +164,58 @@ test("a generated CV's coverage report downloads as Markdown; an old CV is a 409
   expect(refused.status).toBe(409);
   expect((await refused.json()).error).toBe("no_coverage");
   expect((await app.request("/api/cvs/9999/coverage")).status).toBe(404);
+});
+
+test("a database from before events carried a CV gets the cv_id column", () => {
+  const old = join(dir, "old.db");
+  const raw = new Sqlite(old, { create: true });
+  raw.exec("CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, at TEXT NOT NULL);");
+  raw.close();
+  const migrated = openDb(old);
+  try {
+    const cols = (migrated.query("PRAGMA table_info(events)").all() as { name: string }[]).map((c) => c.name);
+    expect(cols).toContain("cv_id");
+  } finally {
+    migrated.close();
+  }
+});
+
+test("downloading a CV makes it one application, however often it is downloaded", async () => {
+  const app = appWith(okClaude);
+  const { id } = await (await generate(app)).json();
+  expect(listApplications(db)).toEqual([]);
+  expect((await app.request(`/api/cvs/${id}/docx`)).status).toBe(200);
+  expect((await app.request(`/api/cvs/${id}/docx`)).status).toBe(200);
+  const apps = listApplications(db);
+  expect(apps).toHaveLength(1);
+  expect(apps[0]).toMatchObject({ cvId: id, title: "Chief Enterprise Architect", interviewed: false });
+  expect(listCvs(db)[0]).toMatchObject({ id, applied: true, interviewed: false });
+});
+
+test("marking interviewed needs a download first and then flips the CV's line", async () => {
+  const app = appWith(okClaude);
+  const { id } = await (await generate(app)).json();
+  const mark = () => app.request(`/api/cvs/${id}/interviewed`, { method: "POST" });
+  expect((await mark()).status).toBe(409);
+  await app.request(`/api/cvs/${id}/docx`);
+  const res = await mark();
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ id, applied: true, interviewed: true });
+  expect((await mark()).status).toBe(200);
+  expect(listApplications(db)).toMatchObject([{ cvId: id, interviewed: true }]);
+  expect(listCvs(db)[0]).toMatchObject({ applied: true, interviewed: true });
+  expect((await app.request(`/api/cvs/${id + 1}/interviewed`, { method: "POST" })).status).toBe(404);
+});
+
+test("a failed export event still serves the DOCX", async () => {
+  const app = appWith(okClaude);
+  const { id } = await (await generate(app)).json();
+  db.exec("DROP TABLE events;");
+  const error = console.error;
+  console.error = () => {};
+  try {
+    expect((await app.request(`/api/cvs/${id}/docx`)).status).toBe(200);
+  } finally {
+    console.error = error;
+  }
 });

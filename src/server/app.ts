@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
 import type { Claude } from "./claude";
-import { countEvents, getCv, listCvs, saveCv } from "./db";
+import { countEvents, EXPORTED, getCv, listCvs, markInterviewed, recordEvent, saveCv } from "./db";
 import { renderDocx } from "./docx";
 import { generateCv } from "./generate";
 import { coverageReport, jdFileToMarkdown } from "./jd";
@@ -60,6 +60,11 @@ export function createApp(db: Database, deps: AppDeps): Hono {
     } catch (e) {
       return c.json({ error: "failed", message: `Could not build the DOCX: ${(e as Error).message}` }, 500);
     }
+    try {
+      recordEvent(db, EXPORTED, { cvId: record.id }); // the download is an application
+    } catch (e) {
+      console.error("Could not record the export event:", e);
+    }
     return c.body(bytes, 200, {
       "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       "content-disposition": `attachment; filename="CV-${record.id}.docx"`,
@@ -75,6 +80,12 @@ export function createApp(db: Database, deps: AppDeps): Hono {
       "content-type": "text/markdown; charset=utf-8",
       "content-disposition": `attachment; filename="coverage-${record.id}.md"`,
     });
+  });
+  app.post("/api/cvs/:id/interviewed", (c) => {
+    const result = markInterviewed(db, Number(c.req.param("id")));
+    if (result === null) return c.json({ error: "not_found", message: "No such CV." }, 404);
+    if (result === "not_applied") return c.json({ error: "not_applied", message: "Download this CV before marking it as interviewed." }, 409);
+    return c.json(result);
   });
   return app;
 }
