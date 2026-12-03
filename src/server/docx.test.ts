@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { strFromU8, unzipSync } from "fflate";
-import { cvHeadings, PAGE1_BUDGET, page1Lengths, page1Misfit, parseCv, spans, type Cv } from "./cv";
+import { cvHeadings, PAGE1_LINES, page1Lines, page1Misfit, parseCv, spans, type Cv } from "./cv";
 import { fillTemplate, readTemplateCv, renderDocx, withPageLayout } from "./docx";
 import { sampleCv } from "./fixtures";
 import { DEMO_CV_NAME, DEMO_CV_PATH, readDocxParagraphsFromBytes, readSourceCv } from "./sourceCv";
@@ -40,7 +40,9 @@ test("the demo CV filled with its own content differs from the demo only by the 
   }
   const footered = withoutTypedFooters(text("word/document.xml", demo))
     .replace("<w:sectPr>", '<w:sectPr><w:footerReference w:type="default" r:id="rIdCvFooter" />')
-    .replace(/(<w:cols [^>]*\/>)/, "$1<w:titlePg />");
+    .replace(/(<w:cols [^>]*\/>)/, "$1<w:titlePg />")
+    // The footer sits inside the bottom margin, so the text area keeps the demo's size.
+    .replace('w:bottom="548" w:left="0" w:header="720" w:footer="720"', 'w:bottom="548" w:left="0" w:header="720" w:footer="284"');
   // The roles' row is the outer table's last row; the same table settings open the second table.
   const rolesRow = [...footered.matchAll(/<w:tr[ >]/g)].at(-1)!.index;
   const settings = footered.match(/<w:tbl>(<w:tblPr>[\s\S]*?<\/w:tblPr><w:tblGrid>[\s\S]*?<\/w:tblGrid>)/)![1]!;
@@ -137,8 +139,10 @@ test("every bullet lands in a paragraph with the demo's bullet mark, also when a
   }
 });
 
-test("the page-1 budget is the demo CV's own page-1 lengths", async () => {
-  expect(page1Lengths(readTemplateCv((await source).template, DEMO_CV_NAME))).toEqual(PAGE1_BUDGET);
+test("the line estimate gives the demo CV's own page-1 lines", async () => {
+  // The estimate matches, paragraph by paragraph, the lines LibreOffice sets for the demo's own page 1.
+  const demo = page1Lines(readTemplateCv((await source).template, DEMO_CV_NAME));
+  expect(demo).toEqual({ profile: [...PAGE1_LINES.profile.lines], careerAchievements: [...PAGE1_LINES.careerAchievements.lines], expertise: [...PAGE1_LINES.expertise.lines] });
 });
 
 // The demo's own run formatting for an emphasised phrase, and for the run holding `phrase` in an export.
@@ -153,35 +157,36 @@ const plainLength = (s: string) => s.replace(/\*\*/g, "").length;
 const sized = (marked: string, n: number) => `${marked} ${"z".repeat(Math.max(0, n - plainLength(marked) - 1))}`;
 const demoXmlOf = (template: Uint8Array) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(unzipSync(template)["word/document.xml"]);
 
-/**
- * A tailored page 1 with `share` of the demo's characters per block (the budget allows 90-100%)
- * and `items` of each block's demo items: which items stay is the model's choice.
- */
-function tailoredIntro(share: number, items: number): Cv["intro"] {
+/** Text of `lines` lines in a column of `perLine` characters, starting with `marked`; `slack` moves it by whole lines. */
+const ofLines = (marked: string, lines: number, perLine: number, slack = 0) => sized(marked, (lines + slack) * perLine - Math.floor(perLine / 3));
+
+/** A tailored page 1 that fills the demo's lines, give or take `slack` lines in one paragraph per block. */
+function tailoredIntro(slack: number): Cv["intro"] {
   const b = (text: string) => ({ text, sources: ["demo"], flagged: false });
-  const achievements = ["As **Lead architect** at Mediagenix, led Astro.", "As **MCS Consultant at Microsoft**, delivered ZBB.", "I am an active member of Dynamous, focused on **AI-driven software development**."].slice(0, items - 1);
-  achievements.push("Honoree of the **Microsoft Circle of Excellence** award.");
-  const each = Math.floor((PAGE1_BUDGET.careerAchievements * share) / achievements.length);
-  const labels = ["Bridging Business and IT:", "AI for the enterprise:", "Tooling & skills:"].slice(0, items - 1);
-  const motto = "Be bold, increment in small steps, fail fast.";
-  const textEach = Math.floor((PAGE1_BUDGET.expertise * share - labels.join("").length - motto.length) / labels.length);
-  const profile = ["I bring **30+ years** of architecture.", "I **modernise** landscapes.", "I bridge business and IT."].slice(0, items - 1);
-  const profileEach = Math.floor((PAGE1_BUDGET.profile * share) / profile.length);
+  const { profile, careerAchievements, expertise } = PAGE1_LINES;
+  const labels = ["Bridging Business and IT:", "AI for the enterprise:", "Tooling & skills:"];
   return {
-    profile: profile.map((p) => sized(p, profileEach)),
-    careerAchievements: achievements.map((a) => b(sized(a, each))),
-    expertise: { items: labels.map((label, i) => ({ label, text: sized(`**Key ${i}** text.`, textEach) })), motto },
+    profile: ["I bring **30+ years** of architecture.", "I **modernise** landscapes.", "I bridge business and IT.", "I apply AI across the SDLC."].map((p, i) =>
+      ofLines(p, profile.lines[i]!, profile.charactersPerLine, i === 0 ? slack : 0),
+    ),
+    careerAchievements: ["As **Lead architect** at Mediagenix, led Astro.", "As **MCS Consultant at Microsoft**, delivered ZBB.", "I am an active member of Dynamous.", "Honoree of the **Microsoft Circle of Excellence** award."].map((a, i) =>
+      b(i === 3 ? a : ofLines(a, careerAchievements.lines[i]!, careerAchievements.charactersPerLine, i === 1 ? slack : 0)),
+    ),
+    expertise: {
+      items: labels.map((label, i) => ({ label, text: ofLines(`**Key ${i}** text.`, expertise.lines[i]!, expertise.charactersPerLine, i === 0 ? slack : 0).slice(label.length + 1) })),
+      motto: "Be bold, increment in small steps, fail fast.",
+    },
   };
 }
 
-test("page 1 keeps the demo's blocks, emphasis and spacing for tailored texts at both ends of the budget, with fewer or all items", async () => {
+test("page 1 keeps the demo's blocks, emphasis and spacing for tailored texts one line under and over the demo's", async () => {
   const src = await source;
   const demoXml = demoXmlOf(src.template);
   const own = readTemplateCv(src.template, DEMO_CV_NAME);
-  for (const [share, items] of [[0.91, 3], [1, 4]] as const) {
-    const intro = tailoredIntro(share, items);
+  for (const slack of [-1, 1]) {
+    const intro = tailoredIntro(slack);
     const cv: Cv = { ...own, title: "Chief Enterprise Architect", intro };
-    expect([share, page1Misfit(cv)]).toEqual([share, null]); // within the page-1 budget
+    expect([slack, page1Misfit(cv)]).toEqual([slack, null]); // within one line of the demo's
     const xml = documentXml(renderDocx(cv, src));
 
     // Block order: the tailored profile, Career Achievements, its items, the Areas of Expertise graphic, its items and motto, then the first role.

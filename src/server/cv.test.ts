@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cvHeadings, page1Lengths, page1Misfit, parseCv, spans, storedCv, titleFor, type Cv } from "./cv";
+import { cvHeadings, estimateLines, page1Misfit, parseCv, spans, storedCv, titleFor, type Cv } from "./cv";
 import { sampleCv, sampleReply } from "./fixtures";
 
 test("headings: Career Achievements, the roles in order, then the closing sections", () => {
@@ -37,23 +37,28 @@ test("emphasis is marked with double asterisks", () => {
   ]);
 });
 
-test("page1Misfit: each page-1 block fills 90-100% of the demo's characters, with any items", () => {
+test("estimateLines: each text line takes whole lines; markers do not count", () => {
+  expect(estimateLines("x".repeat(56), 56)).toBe(1);
+  expect(estimateLines("x".repeat(57), 56)).toBe(2);
+  expect(estimateLines("**" + "x".repeat(56) + "**", 56)).toBe(1);
+  expect(estimateLines("a\n\nb", 56)).toBe(3); // a line break, an empty line, a line
+});
+
+test("page1Misfit: each block keeps the demo's paragraph count and its total lines, give or take one", () => {
   expect(page1Misfit(sampleCv)).toBeNull();
   const achievements = sampleCv.intro.careerAchievements;
   const withAchievements = (list: typeof achievements) => ({ ...sampleCv, intro: { ...sampleCv.intro, careerAchievements: list } });
-  // Items are the model's choice: leaving one out (here the Dynamous one) is fine when the rest fills the space.
-  const withoutDynamous = achievements.filter((a) => !a.text.includes("Dynamous")).map((a) => ({ ...a, text: a.text + "z".repeat(92) }));
-  expect(page1Misfit(withAchievements(withoutDynamous))).toBeNull();
-  // Too long overflows page 1; too short leaves the column half empty.
-  const longer = achievements.map((a) => ({ ...a, text: a.text + "x".repeat(40) }));
-  expect(page1Misfit(withAchievements(longer))).toContain("careerAchievements");
-  const shorter = achievements.map((a) => ({ ...a, text: a.text.slice(0, 100) }));
-  expect(page1Misfit(withAchievements(shorter))).toContain("careerAchievements");
-  // The profile is tailored too, within its own window.
-  expect(page1Misfit({ ...sampleCv, intro: { ...sampleCv.intro, profile: ["Short."] } })).toContain("profile");
-  // Emphasis markers do not count.
-  const marked = achievements.map((a) => ({ ...a, text: `**${a.text}**` }));
-  expect(page1Lengths(withAchievements(marked))).toEqual(page1Lengths(sampleCv));
+  // One line more or fewer in total still fits.
+  const oneMore = achievements.map((a, i) => (i === 1 ? { ...a, text: a.text + "x".repeat(56) } : a));
+  expect(page1Misfit(withAchievements(oneMore))).toBeNull();
+  // Two lines more overflows; two fewer leaves a gap.
+  const twoMore = achievements.map((a, i) => (i === 1 ? { ...a, text: a.text + "x".repeat(112) } : a));
+  expect(page1Misfit(withAchievements(twoMore))).toContain('"careerAchievements"');
+  const twoFewer = achievements.map((a, i) => (i === 1 ? { ...a, text: a.text.slice(0, 100) } : a));
+  expect(page1Misfit(withAchievements(twoFewer))).toContain('"careerAchievements"');
+  // Short paragraphs count whole lines: the same characters in 3 profile paragraphs is a misfit.
+  const [a, b, c, d] = sampleCv.intro.profile;
+  expect(page1Misfit({ ...sampleCv, intro: { ...sampleCv.intro, profile: [a!, b!, c! + d!] } })).toContain('"profile" has 3 paragraphs');
 });
 
 test("the title is the JD's role as it is when it carries a level word anywhere, else Senior plus the role", () => {

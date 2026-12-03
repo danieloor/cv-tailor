@@ -458,6 +458,7 @@ function addContactLayer(doc: string, title: string, contact: Contact): string {
 // title (Daniel's decision on #6). Page 1 has no footer, as in the demo (titlePg, no first footer).
 const FOOTER_PART = "word/footer1.xml";
 const FOOTER_REL = "rIdCvFooter";
+const FOOTER_DISTANCE = 284; // twips from the page's bottom edge
 const isTypedFooter = (k: string) => isPara(k) && FOOTER.test(text(k));
 
 // The roles always start page 2 (Daniel's decision on #6). Word lets a table row split across
@@ -496,7 +497,11 @@ function moveFooter(files: Files, name: string, title: string): void {
     if (!sectPr.startsWith("<w:sectPr")) throw new Error("the template CV's body does not end with its page settings");
     const settings = kids(sectPr);
     const cols = settings.findIndex((k) => k.startsWith("<w:cols"));
-    const withFooter = [`<w:footerReference w:type="default" r:id="${FOOTER_REL}" />`, ...settings.slice(0, cols + 1), "<w:titlePg />", ...settings.slice(cols + 1)];
+    // The demo's footer distance (720) is larger than its bottom margin (548): it never mattered
+    // without a footer, but with one the text area would lose about three lines on every page,
+    // page 1 included (measured with LibreOffice). At 284 the footer line fits inside the margin.
+    const margins = settings.map((k) => (k.startsWith("<w:pgMar") ? k.replace(/w:footer="\d+"/, `w:footer="${FOOTER_DISTANCE}"`) : k));
+    const withFooter = [`<w:footerReference w:type="default" r:id="${FOOTER_REL}" />`, ...margins.slice(0, cols + 1), "<w:titlePg />", ...margins.slice(cols + 1)];
     return replaceBody(inCell, [...body.slice(0, -1), rebuild(sectPr, withFooter)]);
   });
   if (!typed) throw new Error("the template CV has no typed page footer to take the footer's look from");

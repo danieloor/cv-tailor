@@ -39,24 +39,45 @@ export function spans(text: string): { text: string; emphasis: boolean }[] {
     .filter((s) => s !== "")
     .map((s) => (s.startsWith("**") && s.endsWith("**") && s.length > 4 ? { text: s.slice(2, -2), emphasis: true } : { text: s, emphasis: false }));
 }
-const plainLength = (texts: string[]) => texts.reduce((n, t) => n + t.replace(/\*\*/g, "").length, 0);
+// Page 1 fills by lines, not characters (Daniel's decision on #6): a short paragraph still takes
+// a whole last line. Each page-1 block keeps the demo CV's number of paragraphs (expertise: items,
+// then the motto on one line), and each paragraph aims at the lines of the demo paragraph in its
+// place; a block fits when its total is within one line of the demo's. Lines are estimated as
+// ceil(characters / characters per line) for each line of a paragraph ("\n" starts a new one;
+// emphasis markers do not count). Characters per line are calibrated per block on the demo's own
+// paragraphs as LibreOffice lays them out (the expertise labels are bold, so they set fewer per
+// line than the achievements in the same column). docx.test.ts checks the estimate against the demo.
+export const PAGE1_LINES = {
+  profile: { charactersPerLine: 48, lines: [5, 5, 4, 5] },
+  careerAchievements: { charactersPerLine: 56, lines: [15, 4, 3, 1] },
+  expertise: { charactersPerLine: 51, lines: [4, 4, 5] },
+} as const;
+type Page1Block = keyof typeof PAGE1_LINES;
 
-// Page 1's blocks fill the same space as the demo CV's (Daniel's decisions on #6): never
-// overflowing, never ending halfway down. What counts is space, not text: which items a block
-// holds is the model's choice, but its characters (emphasis markers not counted) stay between 90%
-// and 100% of the demo's own, in the demo's own font. docx.test.ts ties these numbers to the demo CV.
-export const PAGE1_BUDGET = { profile: 803, careerAchievements: 1127, expertise: 638 } as const;
-const minCharacters = (max: number) => Math.ceil(max * 0.9);
-
-/** The characters of each page-1 block, as the budget counts them. */
-export function page1Lengths(cv: Cv): Record<keyof typeof PAGE1_BUDGET, number> {
-  const { profile, careerAchievements, expertise } = cv.intro;
-  return {
-    profile: plainLength(profile),
-    careerAchievements: plainLength(careerAchievements.map((b) => b.text)),
-    expertise: plainLength([...expertise.items.flatMap((i) => [i.label, i.text]), expertise.motto]),
-  };
+/** Estimated lines of one paragraph in a block's column. */
+export function estimateLines(text: string, charactersPerLine: number): number {
+  return text
+    .replace(/\*\*/g, "")
+    .split("\n")
+    .reduce((n, line) => n + Math.max(1, Math.ceil(line.length / charactersPerLine)), 0);
 }
+
+/** Each page-1 block's paragraphs, as the line budget counts them (the motto is not one of them). */
+const page1Paragraphs = (cv: Cv): Record<Page1Block, string[]> => ({
+  profile: cv.intro.profile,
+  careerAchievements: cv.intro.careerAchievements.map((b) => b.text),
+  expertise: cv.intro.expertise.items.map((i) => `${i.label} ${i.text}`),
+});
+
+/** Estimated lines per paragraph of each page-1 block. */
+export function page1Lines(cv: Cv): Record<Page1Block, number[]> {
+  const paragraphs = page1Paragraphs(cv);
+  const lines = (block: Page1Block) => paragraphs[block].map((p) => estimateLines(p, PAGE1_LINES[block].charactersPerLine));
+  return { profile: lines("profile"), careerAchievements: lines("careerAchievements"), expertise: lines("expertise") };
+}
+const sum = (ns: readonly number[]) => ns.reduce((a, b) => a + b, 0);
+const describe = (block: Page1Block) =>
+  `"${block}": ${PAGE1_LINES[block].lines.length} ${block === "expertise" ? "items" : "paragraphs"} of about ${PAGE1_LINES[block].lines.join(", ")} lines (a line holds about ${PAGE1_LINES[block].charactersPerLine} characters)`;
 
 export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing else, in exactly this shape:
 {
@@ -71,10 +92,10 @@ export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing els
 where Bullet is { "text": string, "sources": [string, ...], "flagged": boolean }.
 - "role" is the job title the job description is looking for, exactly as the job description names it. Never take it from the CV.
 - "profile" holds the opening paragraphs before Career Achievements.
-- In "careerAchievements" and "expertise", keep the items that matter for the job description, rewritten for it; you may leave out items that do not.
+- In "careerAchievements" and "expertise", choose and rewrite the items that matter most for the job description.
 - "expertise" is the Areas of Expertise block after Career Achievements: labelled items such as { "label": "Bridging Business and IT:", "text": "As an architect, …" }, and the closing "motto" (in the CV: "Be bold, increment in small steps, fail fast.").
 - In profile paragraphs, achievement and role bullets, role summaries and expertise texts, mark the key phrases the CV highlights with **double asterisks**, as the CV does (for example "As **Lead architect** at Mediagenix").
-- Page 1 must be filled exactly, by length: "profile" has ${minCharacters(PAGE1_BUDGET.profile)} to ${PAGE1_BUDGET.profile} characters in total; "careerAchievements" ${minCharacters(PAGE1_BUDGET.careerAchievements)} to ${PAGE1_BUDGET.careerAchievements}; "expertise" ${minCharacters(PAGE1_BUDGET.expertise)} to ${PAGE1_BUDGET.expertise}, labels and motto included. Make items longer or shorter to fit. Asterisks do not count.
+- Page 1 must be filled exactly, by lines: ${describe("profile")}; ${describe("careerAchievements")}; ${describe("expertise")}, label included, then the one-line motto. A "\\n" inside a text starts a new line. Make each paragraph longer or shorter to fill its lines; asterisks do not count.
 - "roles" are in reverse date order. A role with a "Title (dates)" heading has condensed false and "organisation" as "Company, Location". The short earlier roles written as "Title at Company, Location" have condensed true and dates "".
 - "sources" names the CV each bullet's facts come from. A bullet with no source must have flagged true.`;
 
@@ -116,13 +137,14 @@ function expertise(v: unknown): Expertise {
   };
 }
 
-/** Why page 1 would not fill the demo's space (the first block off its budget), or null when it does. */
+/** Why page 1 would not fill the demo's lines (the first block off), or null when every block does. */
 export function page1Misfit(cv: Cv): string | null {
-  const lengths = page1Lengths(cv);
+  const estimated = page1Lines(cv);
   for (const block of ["profile", "careerAchievements", "expertise"] as const) {
-    const max = PAGE1_BUDGET[block];
-    if (lengths[block] > max || lengths[block] < minCharacters(max)) {
-      return `"${block}" has ${lengths[block]} characters; it needs ${minCharacters(max)} to ${max} to fill its space on page 1`;
+    const want = PAGE1_LINES[block].lines;
+    const got = estimated[block];
+    if (got.length !== want.length || Math.abs(sum(got) - sum(want)) > 1) {
+      return `"${block}" has ${got.length} paragraphs of about ${got.join(", ")} lines (${sum(got)} in total); it needs ${want.length} paragraphs of about ${want.join(", ")} lines (${sum(want)} in total, give or take one)`;
     }
   }
   return null;
