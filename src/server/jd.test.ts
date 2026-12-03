@@ -115,3 +115,12 @@ test("a pasted JD without headings: only its leading 'Key: value' lines are fact
   expect(parseJd(pasted).map((l) => l.kind)).toEqual(["fact", "fact", "fact", "requirement", "requirement"]);
   expect(coverageReport(pasted, sampleCv)).toContain("- Architecture governance: principles, standards and patterns\n  - missing");
 });
+
+test("one title line may come before the job facts; a second line that is not 'Key: value' ends them", () => {
+  const facts = ["Role: Chief Enterprise Architect", "Duration: 11 months", "Location: Namur, Belgium"];
+  for (const title of ["# Chief Enterprise Architect", "Chief Enterprise Architect"]) {
+    const kinds = parseJd([title, ...facts, "The architect owns the repository.", "Architecture governance: principles, standards and patterns"].join("\n")).map((l) => l.kind);
+    expect(kinds.slice(1)).toEqual(["fact", "fact", "fact", "requirement", "requirement"]);
+  }
+  expect(parseJd(["# Title", "Intro prose", ...facts].join("\n")).map((l) => l.kind)).toEqual(["heading", "requirement", "requirement", "requirement", "requirement"]);
+});

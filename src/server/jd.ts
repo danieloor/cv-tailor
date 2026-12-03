@@ -11,7 +11,8 @@ export type JdLine =
   | { kind: "requirement"; depth: number; text: string; n: number };
 
 /**
- * The JD's outline: headings; job facts, the unbroken run of "Key: value" lines at its very start ("Duration: 11 months");
+ * The JD's outline: headings; job facts, the unbroken run of "Key: value" lines at its start, after at most one
+ * title line (a heading, or a line without a colon) ("Duration: 11 months");
  * and every other non-blank line as a requirement. Facts and requirements share one numbering, so Claude can
  * still cover a fact the CV can meet (Languages).
  */
@@ -25,7 +26,8 @@ export function parseJd(markdown: string): JdLine[] {
       lines.push({ kind: "heading", level: heading[1]!.length, text: heading[2]!.trim() });
       continue;
     }
-    if (lines.every((l) => l.kind === "fact") && /^[^:]{1,30}:\s+\S/.test(raw.trim())) {
+    const titled = lines[0] !== undefined && (lines[0].kind === "heading" || !lines[0].text.includes(":"));
+    if ((titled ? lines.slice(1) : lines).every((l) => l.kind === "fact") && /^[^:]{1,30}:\s+\S/.test(raw.trim())) {
       lines.push({ kind: "fact", text: raw.trim(), n: ++n });
       continue;
     }

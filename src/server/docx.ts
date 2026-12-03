@@ -48,6 +48,8 @@ const FOOTER = /– Page \d+$/;
 const isContent = (el: string) => isPara(el) && text(el) !== "" && !FOOTER.test(text(el));
 const isTextRun = (r: string) => r.startsWith("<w:r") && !r.startsWith("<w:rPr") && /<w:t[ >]|<w:tab\b/.test(ownXml(r).replace(/<w:drawing>[\s\S]*?<\/w:drawing>/g, ""));
 const rPrOf = (el: string) => kids(el).find((k) => k.startsWith("<w:rPr")) ?? "";
+// A role's "Achievements:" (or "Achievement:") label paragraph, before its bullets.
+const ACHIEVEMENTS_LABEL = /^Achievements?:$/;
 const isRoleHeading = (p: string) => isContent(p) && /<w:sz w:val="32"/.test(rPrOf(kids(p).find(isTextRun) ?? ""));
 
 /**
@@ -312,7 +314,7 @@ function roleBlock(block: Kids): Block {
   const heading = block.findIndex(isRoleHeading);
   const content = contentOf(block, heading + 1);
   const org = content[0] !== undefined && text(block[content[0]]!).startsWith("|") ? content[0] : null;
-  const body = (org === null ? content : content.slice(1)).filter((i) => !/^Achievements?:$/.test(text(block[i]!)));
+  const body = (org === null ? content : content.slice(1)).filter((i) => !ACHIEVEMENTS_LABEL.test(text(block[i]!)));
   // Bullets go only where the demo has a bullet mark; every other paragraph of the role is its summary.
   return { kids: block, heading, org, summary: body.filter((i) => !isBullet(block[i]!)), bullets: body.filter((i) => isBullet(block[i]!)) };
 }
@@ -555,9 +557,54 @@ function breakBeforeRoles(doc: string): string {
   return replaceBody(doc, p.body.flatMap((k, i) => (i === p.table ? split : [k])));
 }
 
-/** The export's page layout: the real footer in place of the typed ones, and the roles on a new page. */
+// The demo kept each role's heading with its text by typed page breaks, which the export removes.
+// LibreOffice ignores keep-with-next between paragraphs of one table cell that splits across pages,
+// and between table rows (both measured on #11); it does not split a row marked cantSplit.
+// So the export gives the roles' cell one row per paragraph, all with the demo row's settings and
+// its borderless cell, and puts each role's logo paragraphs, heading and organisation line, and
+// each Achievements label, and each closing section's heading (Education, Language skills, …),
+// in one unsplittable row with the paragraph after them. Page 1's row is
+// left as it is.
+function rolesAsRows(doc: string): string {
+  const p = places(doc);
+  const main = kids(p.mainCell);
+  const s = sections(main);
+  // The closing sections' headings too: splitting the cell lets one of them end a page as well.
+  const withNext = new Set<number>([s.education, s.languages, s.personal, s.passions]);
+  const { prefix, blocks: roles } = blocks(main, 0, s.education, (i) => isRoleHeading(main[i]!));
+  let offset = prefix.length;
+  for (const block of roles) {
+    const b = roleBlock(block);
+    block.forEach((k, i) => {
+      if (i <= b.heading || i === b.org || ACHIEVEMENTS_LABEL.test(text(k))) withNext.add(offset + i);
+    });
+    offset += block.length;
+  }
+  // Each group is one row: a paragraph to keep takes into its row every paragraph up to and
+  // including the next one with text (the demo puts an empty paragraph after an organisation line).
+  const groups: Kids[] = [];
+  let holding = false;
+  main.forEach((k, i) => {
+    if (i === 0) return; // the cell's properties
+    if (holding) groups.at(-1)!.push(k);
+    else groups.push([k]);
+    holding = withNext.has(i) || (holding && !isContent(k));
+  });
+  const row = p.rows.at(-1)!;
+  const settings = kids(row).filter((k) => !k.startsWith("<w:tc"));
+  // The first row keeps the demo row's ids; the copies drop them, as ids must stay unique.
+  const copy = row.replace(/ w14:paraId="[^"]*"| wp14:textId="[^"]*"/g, "");
+  const rows = groups.map((g, i) =>
+    rebuild(i === 0 ? row : copy, [...settings.map((k) => (g.length > 1 && k.startsWith("<w:trPr") ? k.replace(/<w:cantSplit w:val="0" \/>/, "<w:cantSplit />") : k)), rebuild(p.mainCell, [main[0]!, ...g])]),
+  );
+  const table = p.body[p.table]!;
+  return replaceBody(doc, p.body.map((k, i) => (i === p.table ? rebuild(table, kids(table).flatMap((r) => (r === row ? rows : [r]))) : k)));
+}
+
+/** The export's page layout: the real footer in place of the typed ones, the roles on a new page, and the roles' cell as rows that keep each heading with its text. */
 function pageLayout(files: Files, name: string, title: string): void {
   moveFooter(files, name, title);
+  edit(files, "word/document.xml", rolesAsRows);
   edit(files, "word/document.xml", breakBeforeRoles);
 }
 
@@ -614,7 +661,7 @@ export function fillTemplate(template: Uint8Array, cv: Cv): Uint8Array<ArrayBuff
   return zip(files);
 }
 
-/** Applies the export's page layout (real footer naming `title`, roles on a new page); nothing else changes. */
+/** Applies the export's page layout (real footer naming `title`, roles on a new page, headings kept with their text); nothing else changes. */
 export function withPageLayout(docx: Uint8Array, name: string, title: string): Uint8Array<ArrayBuffer> {
   const files = unzipSync(docx);
   pageLayout(files, name, title);
