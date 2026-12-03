@@ -109,11 +109,6 @@ function CvView({ cv }: { cv: Cv }) {
   const [achievements, education, languages, personal, passions] = FIXED_SECTIONS;
   return (
     <article style={{ borderTop: "1px solid #ccc", marginTop: "1.5rem" }}>
-      {cv.intro.profile.map((p, i) => (
-        <p key={i}>
-          <Rich text={p} />
-        </p>
-      ))}
       <h2>{achievements}</h2>
       <Bullets items={cv.intro.careerAchievements} />
       <h2>Areas of Expertise</h2>

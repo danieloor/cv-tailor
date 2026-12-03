@@ -369,7 +369,6 @@ export function readTemplateCv(template: Uint8Array, source: string): Cv {
   return {
     title: "",
     intro: {
-      profile: listOf(p.profileCell),
       careerAchievements: listOf(p.achievementsCell).map((t) => ({ text: t, sources: [source], flagged: false })),
       expertise: readExpertise(expertiseParagraph(p.achievementsCell)),
     },
@@ -434,7 +433,7 @@ function fillDocument(doc: string, cv: Cv): string {
     ...closing(s.passions, main.length, cv.passions, main[personalSlot.at(-1)!]),
   ];
   return write(p, {
-    profile: intro(p.profileCell, cv.intro.profile),
+    profile: p.profileCell, // the demo's own profile, never tailored (Daniel's decision on #6)
     achievements: rebuild(achievements, kids(achievements).map((k) => (k === graphic ? writeExpertise(k, cv.intro.expertise) : k))),
     main: rebuild(p.mainCell, newMain),
   });
@@ -459,6 +458,30 @@ function addContactLayer(doc: string, title: string, contact: Contact): string {
 const FOOTER_PART = "word/footer1.xml";
 const FOOTER_REL = "rIdCvFooter";
 const isTypedFooter = (k: string) => isPara(k) && FOOTER.test(text(k));
+
+// The roles always start page 2 (Daniel's decision on #6). Word lets a table row split across
+// pages, so the roles' row would flow up onto page 1 whenever page 1's columns end early. The
+// export closes the table before that row, puts a page break between, and opens a second table
+// with the same properties for it. The break's paragraph is 1 pt high, so page 2 starts as before.
+const PAGE_BREAK =
+  '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact" /><w:rPr><w:sz w:val="2" /><w:szCs w:val="2" /></w:rPr></w:pPr>' +
+  '<w:r><w:rPr><w:sz w:val="2" /><w:szCs w:val="2" /></w:rPr><w:br w:type="page" /></w:r></w:p>';
+
+function breakBeforeRoles(doc: string): string {
+  const p = places(doc);
+  const table = p.body[p.table]!;
+  const parts = kids(table);
+  const settings = parts.filter((k) => !k.startsWith("<w:tr"));
+  const rows = parts.filter((k) => k.startsWith("<w:tr"));
+  const split = [rebuild(table, [...settings, ...rows.slice(0, -1)]), PAGE_BREAK, rebuild(table, [...settings, rows.at(-1)!])];
+  return replaceBody(doc, p.body.flatMap((k, i) => (i === p.table ? split : [k])));
+}
+
+/** The export's page layout: the real footer in place of the typed ones, and the roles on a new page. */
+function pageLayout(files: Files, name: string, title: string): void {
+  moveFooter(files, name, title);
+  edit(files, "word/document.xml", breakBeforeRoles);
+}
 
 function moveFooter(files: Files, name: string, title: string): void {
   let typed: string | undefined;
@@ -509,17 +532,17 @@ export function fillTemplate(template: Uint8Array, cv: Cv): Uint8Array<ArrayBuff
   return zip(files);
 }
 
-/** Replaces the typed page footers with a real footer naming `title`; nothing else changes. */
-export function withFooter(docx: Uint8Array, name: string, title: string): Uint8Array<ArrayBuffer> {
+/** Applies the export's page layout (real footer naming `title`, roles on a new page); nothing else changes. */
+export function withPageLayout(docx: Uint8Array, name: string, title: string): Uint8Array<ArrayBuffer> {
   const files = unzipSync(docx);
-  moveFooter(files, name, title);
+  pageLayout(files, name, title);
   return zip(files);
 }
 
-/** The exported CV: the template filled with the CV, its real footer, and the contact text behind the banner. */
+/** The exported CV: the template filled with the CV, the contact text behind the banner, and the page layout. */
 export function renderDocx(cv: Cv, { template, contact }: { template: Uint8Array; contact: Contact }): Uint8Array<ArrayBuffer> {
   const files = unzipSync(fillTemplate(template, cv));
-  moveFooter(files, contact.name, cv.title);
   edit(files, "word/document.xml", (xml) => addContactLayer(xml, cv.title, contact));
+  pageLayout(files, contact.name, cv.title);
   return zip(files);
 }

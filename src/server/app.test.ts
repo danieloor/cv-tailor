@@ -7,14 +7,14 @@ import { createApp } from "./app";
 import { fakeClaude, type Claude } from "./claude";
 import { cvHeadings, FIXED_SECTIONS } from "./cv";
 import { listCvs, openDb, recordEvent } from "./db";
-import { sampleCv } from "./fixtures";
+import { sampleCv, sampleReply } from "./fixtures";
 import { DEMO_CV_PATH, readSourceCv } from "./sourceCv";
 
 // The real demo CV: the DOCX export needs its package as the template.
 const demo = readSourceCv(DEMO_CV_PATH, "demo");
 const source = async () => ({ ...(await demo), paragraphs: ["Career Achievements"] });
 const appWith = (claude: Claude, on = db) => createApp(on, { claude, sourceCv: source });
-const okClaude = fakeClaude({ ok: true, text: "```json\n" + JSON.stringify(sampleCv) + "\n```" });
+const okClaude = fakeClaude({ ok: true, text: "```json\n" + JSON.stringify(sampleReply) + "\n```" });
 const generate = (app: ReturnType<typeof createApp>, jd = "Chief Enterprise Architect\nmore") =>
   app.request("/api/cvs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jd }) });
 

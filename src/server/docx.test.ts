@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { strFromU8, unzipSync } from "fflate";
-import { cvHeadings, PAGE1_BUDGET, page1Lengths, parseCv, spans, type Cv } from "./cv";
-import { fillTemplate, readTemplateCv, renderDocx, withFooter } from "./docx";
+import { cvHeadings, PAGE1_BUDGET, page1Lengths, page1Misfit, parseCv, spans, type Cv } from "./cv";
+import { fillTemplate, readTemplateCv, renderDocx, withPageLayout } from "./docx";
 import { sampleCv } from "./fixtures";
 import { DEMO_CV_NAME, DEMO_CV_PATH, readDocxParagraphsFromBytes, readSourceCv } from "./sourceCv";
 
@@ -21,14 +21,15 @@ function withoutTypedFooters(xml: string): string {
 }
 
 // Daniel's identity ruling: the demo CV filled with its own content is the demo CV, byte for byte,
-// except for exactly the footer change (typed "Page N" paragraphs out, one real footer in).
+// except for exactly the page layout he ruled: the footer change (typed "Page N" paragraphs out,
+// one real footer in) and the page break before the roles (the table split before its last row).
 // The contact text behind the banner is the export's other addition; its own test covers it.
-test("the demo CV filled with its own content differs from the demo only by the footer change", async () => {
+test("the demo CV filled with its own content differs from the demo only by the footer change and the break before the roles", async () => {
   const { template, contact } = await source;
   const own = readTemplateCv(template, DEMO_CV_NAME);
   expect(own.roles.length).toBe(10);
   const before = Object.fromEntries(entries(template));
-  const out = unzipSync(withFooter(fillTemplate(template, own), contact.name, "Senior Enterprise Architect"));
+  const out = unzipSync(withPageLayout(fillTemplate(template, own), contact.name, "Senior Enterprise Architect"));
   const after = Object.fromEntries(Object.entries(out).map(([n, d]) => [n, Buffer.from(d).toString("base64")]));
   const text = (name: string, files: Record<string, Uint8Array>) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(files[name]);
   const demo = unzipSync(template);
@@ -37,11 +38,19 @@ test("the demo CV filled with its own content differs from the demo only by the 
   for (const name of Object.keys(before)) {
     if (!["word/document.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"].includes(name)) expect([name, after[name]]).toEqual([name, before[name]]);
   }
-  expect(text("word/document.xml", out)).toBe(
-    withoutTypedFooters(text("word/document.xml", demo))
-      .replace("<w:sectPr>", '<w:sectPr><w:footerReference w:type="default" r:id="rIdCvFooter" />')
-      .replace(/(<w:cols [^>]*\/>)/, "$1<w:titlePg />"),
-  );
+  const footered = withoutTypedFooters(text("word/document.xml", demo))
+    .replace("<w:sectPr>", '<w:sectPr><w:footerReference w:type="default" r:id="rIdCvFooter" />')
+    .replace(/(<w:cols [^>]*\/>)/, "$1<w:titlePg />");
+  // The roles' row is the outer table's last row; the same table settings open the second table.
+  const rolesRow = [...footered.matchAll(/<w:tr[ >]/g)].at(-1)!.index;
+  const settings = footered.match(/<w:tbl>(<w:tblPr>[\s\S]*?<\/w:tblPr><w:tblGrid>[\s\S]*?<\/w:tblGrid>)/)![1]!;
+  const head = footered.slice(0, rolesRow) + "</w:tbl>";
+  const tail = "<w:tbl>" + settings + footered.slice(rolesRow);
+  const doc = text("word/document.xml", out);
+  expect(doc.startsWith(head)).toBe(true);
+  expect(doc.endsWith(tail)).toBe(true);
+  const between = doc.slice(head.length, doc.length - tail.length);
+  expect(between).toMatch(/^<w:p>(?:(?!<w:p[ >]|<w:t[ >]).)*<w:br w:type="page" \/>(?:(?!<w:p[ >]|<w:t[ >]).)*<\/w:p>$/);
   expect(text("word/_rels/document.xml.rels", out)).toBe(
     text("word/_rels/document.xml.rels", demo).replace("</Relationships>", '<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml" Id="rIdCvFooter" /></Relationships>'),
   );
@@ -140,32 +149,46 @@ const runStyle = (xml: string, phrase: string) =>
 const page1 = (xml: string) => xml.slice(xml.indexOf("<w:tr"), xml.indexOf("</w:tr>") + 7);
 const emptyParagraphs = (xml: string) => (xml.match(/<w:p[ >](?:(?!<\/w:p>)[\s\S])*?<\/w:p>/g) ?? []).filter((p) => !/<w:t[ >]|<w:drawing|<w:pict/.test(p)).length;
 
-test("page 1 keeps the demo's blocks, emphasis and spacing for rewritten texts, shorter and longer", async () => {
-  const src = await source;
-  const demoXml = new TextDecoder("utf-8", { ignoreBOM: true }).decode(unzipSync(src.template)["word/document.xml"]);
-  const own = readTemplateCv(src.template, DEMO_CV_NAME);
+const plainLength = (s: string) => s.replace(/\*\*/g, "").length;
+const sized = (marked: string, n: number) => `${marked} ${"z".repeat(Math.max(0, n - plainLength(marked) - 1))}`;
+const demoXmlOf = (template: Uint8Array) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(unzipSync(template)["word/document.xml"]);
+const profileCell = (xml: string) => xml.slice(xml.indexOf("<w:tc>", xml.indexOf("<w:tr")), xml.indexOf("</w:tc>", xml.indexOf("<w:tr")) + 7);
+
+/** A tailored page 1 whose right column has `share` of the demo's characters (the budget allows 90-100%). */
+function tailoredIntro(share: number): Cv["intro"] {
   const b = (text: string) => ({ text, sources: ["demo"], flagged: false });
-  const fill = (n: number, tag: string) => `${tag} ` + "y".repeat(n);
-  const shorter: Cv["intro"] = {
-    profile: ["Architect with **twenty-five years** in delivery.", "I **modernise** landscapes."],
-    careerAchievements: [b("Led **Astro** at Mediagenix."), b("Honoree of the **Microsoft Circle of Excellence** award.")],
-    expertise: { items: [{ label: "Bridging Business and IT:", text: "Both audiences, **one** language." }, { label: "Tooling:", text: "AWS · Terraform." }], motto: "Be bold, increment in small steps, fail fast." },
+  const each = Math.floor((PAGE1_BUDGET.careerAchievements.characters * share) / 4);
+  const labels = ["Bridging Business and IT:", "AI for the enterprise:", "Tooling & skills:"];
+  const motto = "Be bold, increment in small steps, fail fast.";
+  const textEach = Math.floor((PAGE1_BUDGET.expertise.characters * share - labels.join("").length - motto.length) / 3);
+  return {
+    careerAchievements: [
+      b(sized("As **Lead architect** at Mediagenix, led Astro.", each)),
+      b(sized("As **MCS Consultant at Microsoft**, delivered ZBB.", each)),
+      b(sized("I am an active member of Dynamous, focused on **AI-driven software development**.", each)),
+      b(sized("Honoree of the **Microsoft Circle of Excellence** award.", each)),
+    ],
+    expertise: { items: labels.map((label, i) => ({ label, text: sized(`**Key ${i}** text.`, textEach) })), motto },
   };
-  const longer: Cv["intro"] = {
-    profile: [0, 1, 2, 3].map((i) => `I **lead ${i}** ${fill(180, "p")}`),
-    careerAchievements: [b(`As **Lead architect** ${fill(260, "a")}`), b(`As **Chief Architect** ${fill(260, "b")}`), b(`As **MCS Consultant** ${fill(250, "c")}`), b("Honoree of the **Microsoft Circle of Excellence** award.")],
-    expertise: { items: ["One:", "Two:", "Three:"].map((label, i) => ({ label, text: `**Key ${i}** ${fill(170, "e")}` })), motto: "Be bold, increment in small steps, fail fast." },
-  };
-  for (const intro of [shorter, longer]) {
-    const cv: Cv = { ...own, title: "Senior Chief Enterprise Architect", intro };
-    expect(parseCv(JSON.parse(JSON.stringify(cv)))).not.toBeInstanceOf(Error); // within the page-1 budget
+}
+
+test("page 1 keeps the demo's profile, blocks, emphasis and spacing for tailored texts at both ends of the budget", async () => {
+  const src = await source;
+  const demoXml = demoXmlOf(src.template);
+  const own = readTemplateCv(src.template, DEMO_CV_NAME);
+  for (const share of [0.91, 1]) {
+    const intro = tailoredIntro(share);
+    const cv: Cv = { ...own, title: "Chief Enterprise Architect", intro };
+    expect([share, page1Misfit(cv)]).toEqual([share, null]); // within the page-1 budget
     const xml = documentXml(renderDocx(cv, src));
 
-    // Block order: profile, Career Achievements, its bullets, the Areas of Expertise graphic, its items and motto, then the first role.
-    const at = (s: string) => xml.indexOf(`>${s}</w:t>`);
+    // The profile (left column) is the demo's own, verbatim, highlights included.
+    expect(profileCell(xml)).toBe(profileCell(demoXml));
+
+    // Block order: Career Achievements, all four items (Dynamous included), the Areas of Expertise graphic, its items and motto, then the first role.
+    const at = (s: string) => xml.indexOf(`>${xmlEscape(s)}</w:t>`);
     const graphic = xml.indexOf('name="image9.png"');
     const order = [
-      at(spans(intro.profile[0]!)[0]!.text),
       xml.indexOf(">Career Achievements<"),
       ...intro.careerAchievements.map((a) => at(spans(a.text)[0]!.text)),
       graphic,
@@ -175,6 +198,13 @@ test("page 1 keeps the demo's blocks, emphasis and spacing for rewritten texts, 
     ];
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((x, y) => x - y)).toEqual(order);
+    expect(xml).toContain(">I am an active member of Dynamous, focused on </w:t>");
+
+    // Page 2 starts with the roles: the page-1 table ends, a page break, then the roles' table.
+    const pageBreak = xml.indexOf('<w:br w:type="page" />');
+    expect(pageBreak).toBeGreaterThan(at(intro.expertise.motto));
+    expect(pageBreak).toBeLessThan(xml.indexOf(own.roles[0]!.title));
+    expect(xml.lastIndexOf("</w:tbl>", pageBreak)).toBeGreaterThan(at(intro.expertise.motto));
 
     // The Honoree line is the last Career Achievement: in the graphic's paragraph, before the graphic.
     const graphicParagraph = xml.slice(xml.lastIndexOf("<w:p ", graphic), graphic);
@@ -184,8 +214,6 @@ test("page 1 keeps the demo's blocks, emphasis and spacing for rewritten texts, 
     expect(runStyle(xml, "Microsoft Circle of Excellence")).toBe(runStyle(demoXml, "Microsoft Circle of Excellence"));
     for (const item of intro.expertise.items) expect(runStyle(xml, item.label)).toBe(runStyle(demoXml, "AI across the full SDLC:"));
     expect(runStyle(xml, intro.expertise.motto)).toBe(runStyle(demoXml, intro.expertise.motto));
-    const profileEmphasis = spans(intro.profile[0]!).find((s) => s.emphasis)!.text;
-    expect(runStyle(xml, profileEmphasis)).toBe(runStyle(demoXml, "30+ years of experience"));
 
     // No blank space added: page 1 has no more empty paragraphs than the demo's, and one line break per expertise item.
     expect(emptyParagraphs(page1(xml))).toBeLessThanOrEqual(emptyParagraphs(page1(demoXml)));
@@ -195,17 +223,18 @@ test("page 1 keeps the demo's blocks, emphasis and spacing for rewritten texts, 
 
 test("an export titled from the JD never names the demo's fixed title", async () => {
   const src = await source;
-  const files = unzipSync(renderDocx({ ...readTemplateCv(src.template, DEMO_CV_NAME), title: "Senior Chief Enterprise Architect" }, src));
+  const files = unzipSync(renderDocx({ ...readTemplateCv(src.template, DEMO_CV_NAME), title: "Chief Enterprise Architect" }, src));
   for (const [name, data] of Object.entries(files)) {
     if (name.endsWith(".xml")) expect([name, strFromU8(data).includes("Senior System Architect")]).toEqual([name, false]);
   }
-  expect(strFromU8(files["word/footer1.xml"]!)).toContain("Senior Chief Enterprise Architect");
+  expect(strFromU8(files["word/footer1.xml"]!)).toContain("– Chief Enterprise Architect – Page ");
 });
 
 test("a label given with emphasis marks exports with no literal asterisk and no highlight on the item text", async () => {
   const src = await source;
   const own = readTemplateCv(src.template, DEMO_CV_NAME);
-  const parsed = parseCv(JSON.parse(JSON.stringify({ ...own, title: "Senior Architect", intro: { ...own.intro, expertise: { items: [{ label: "**Bridging:**", text: "Plain words." }], motto: "**Be bold.**" } } })));
+  const { title: _, ...rest } = own;
+  const parsed = parseCv(JSON.parse(JSON.stringify({ ...rest, role: "Architect", intro: { ...own.intro, expertise: { items: [{ label: "**Bridging:**", text: "Plain words." }], motto: "**Be bold.**" } } })));
   const xml = documentXml(renderDocx(parsed as Cv, src));
   const graphic = xml.indexOf('name="image9.png"');
   const tail = xml.slice(graphic, xml.indexOf("</w:p>", graphic));

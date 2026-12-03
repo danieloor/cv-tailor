@@ -1,4 +1,4 @@
-import { CV_JSON_INSTRUCTIONS, page1Overflow, parseCv, type Cv } from "./cv";
+import { CV_JSON_INSTRUCTIONS, page1Misfit, parseCv, type Cv } from "./cv";
 import type { Claude, ClaudeFailure } from "./claude";
 
 /** Has Claude rewrite the source CV for one JD, in the fixed CV shape. */
@@ -21,27 +21,28 @@ export async function generateCv(claude: Claude, source: { name: string; paragra
   ].join("\n");
   const first = await ask(claude, prompt);
   if (!first.ok) return first;
-  const overflow = page1Overflow(first.cv);
-  if (!overflow) return first;
-  // Page 1 must never overflow (Daniel's decision on #6): ask once to shorten, then fail clearly.
+  const misfit = page1Misfit(first.cv);
+  if (!misfit) return { ok: true, cv: first.cv };
+  // Page 1's right column must be filled exactly (Daniel's decisions on #6): ask once to fix it, then fail clearly.
   const retry = await ask(
     claude,
     [
       prompt,
       "",
       "Your answer was:",
-      JSON.stringify(first.cv),
+      first.answer,
       "",
-      `It does not fit on page 1: ${overflow}. Shorten that block to fit, keep everything else as it is, and answer with the whole JSON object again.`,
+      `It does not fit page 1: ${misfit}. Rewrite that block to fit, keeping every item; keep everything else as it is, and answer with the whole JSON object again.`,
     ].join("\n"),
   );
   if (!retry.ok) return retry;
-  const still = page1Overflow(retry.cv);
-  if (still) return { ok: false, kind: "failed", message: `Claude's CV does not fit on page 1, even after asking it to shorten: ${still}.` };
-  return retry;
+  const still = page1Misfit(retry.cv);
+  if (still) return { ok: false, kind: "failed", message: `Claude's CV does not fit page 1, even after asking it to fix that: ${still}.` };
+  return { ok: true, cv: retry.cv };
 }
 
-async function ask(claude: Claude, prompt: string): Promise<{ ok: true; cv: Cv } | ClaudeFailure> {
+/** One Claude call: its CV, and its answer as written (what a retry shows it). */
+async function ask(claude: Claude, prompt: string): Promise<{ ok: true; cv: Cv; answer: string } | ClaudeFailure> {
   const result = await claude.run(prompt);
   if (!result.ok) return result;
   const body = result.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
@@ -53,5 +54,5 @@ async function ask(claude: Claude, prompt: string): Promise<{ ok: true; cv: Cv }
   }
   const cv = parseCv(json);
   if (cv instanceof Error) return { ok: false, kind: "failed", message: `Claude returned a CV in the wrong shape: ${cv.message}` };
-  return { ok: true, cv };
+  return { ok: true, cv, answer: body };
 }

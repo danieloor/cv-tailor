@@ -1,5 +1,5 @@
 // The one owner of the CV's fixed shape (Daniel's decision on issue #2): a page-1 intro
-// (profile, Career Achievements, Areas of Expertise), then one entry per role in reverse date order, then
+// (Career Achievements, Areas of Expertise; the profile beside them is the demo CV's own and never tailored), then one entry per role in reverse date order, then
 // Education, Language skills, Personal details and Passions. The model only fills this shape;
 // the headings and their order come from here. The prompt text sits beside the type so both change together.
 
@@ -9,10 +9,10 @@ export type Education = { title: string; dates: string; place: string; text: str
 /** Areas of Expertise on page 1: labelled items ("Bridging Business and IT:" …) and a closing motto. */
 export type Expertise = { items: { label: string; text: string }[]; motto: string };
 export type Cv = {
-  /** The title the CV presents Daniel with: "Senior" plus the role the JD is looking for. */
+  /** The title the CV presents Daniel with, derived from the JD's role by `titleFor`. */
   title: string;
-  /** Text in profile, achievements, expertise, summaries and bullets may mark key phrases as **emphasis**. */
-  intro: { profile: string[]; careerAchievements: Bullet[]; expertise: Expertise };
+  /** Text in achievements, expertise, summaries and bullets may mark key phrases as **emphasis**. */
+  intro: { careerAchievements: Bullet[]; expertise: Expertise };
   roles: Role[];
   education: Education[];
   languages: string[];
@@ -41,21 +41,22 @@ export function spans(text: string): { text: string; emphasis: boolean }[] {
 }
 const plainLength = (texts: string[]) => texts.reduce((n, t) => n + t.replace(/\*\*/g, "").length, 0);
 
-// Page 1 must never overflow (Daniel's decision on #6): each page-1 block gets at most the demo
-// CV's own paragraph count and characters (emphasis markers not counted). docx.test.ts ties these
-// numbers to the demo CV.
+// Page 1's right column (Daniel's decisions on #6): it must never overflow, must not end halfway
+// down, and keeps every item. So each block keeps exactly the demo CV's item count, and its
+// characters (emphasis markers not counted) stay between 90% and 100% of the demo's, in the
+// demo's own font: that is the length that fills the column down to the Career Summary's end.
+// docx.test.ts ties these numbers to the demo CV.
 export const PAGE1_BUDGET = {
-  profile: { paragraphs: 4, characters: 803 },
   careerAchievements: { paragraphs: 4, characters: 1127 },
   expertise: { paragraphs: 3, characters: 638 },
 } as const;
+const minCharacters = (max: number) => Math.ceil(max * 0.9);
 
 /** Paragraph count and characters of each page-1 block, as the budget counts them. */
 export function page1Lengths(cv: Cv) {
-  const { profile, careerAchievements, expertise } = cv.intro;
+  const { careerAchievements, expertise } = cv.intro;
   const expertiseTexts = [...expertise.items.flatMap((i) => [i.label, i.text]), expertise.motto];
   return {
-    profile: { paragraphs: profile.length, characters: plainLength(profile) },
     careerAchievements: { paragraphs: careerAchievements.length, characters: plainLength(careerAchievements.map((b) => b.text)) },
     expertise: { paragraphs: expertise.items.length, characters: plainLength(expertiseTexts) },
   };
@@ -63,8 +64,8 @@ export function page1Lengths(cv: Cv) {
 
 export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing else, in exactly this shape:
 {
-  "title": string,
-  "intro": { "profile": [string, ...], "careerAchievements": [Bullet, ...], "expertise": { "items": [{ "label": string, "text": string }, ...], "motto": string } },
+  "role": string,
+  "intro": { "careerAchievements": [Bullet, ...], "expertise": { "items": [{ "label": string, "text": string }, ...], "motto": string } },
   "roles": [{ "title": string, "dates": string, "organisation": string, "summary": string, "bullets": [Bullet, ...], "condensed": boolean }, ...],
   "education": [{ "title": string, "dates": string, "place": string, "text": string }, ...],
   "languages": [string, ...],
@@ -72,11 +73,11 @@ export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing els
   "passions": [string, ...]
 }
 where Bullet is { "text": string, "sources": [string, ...], "flagged": boolean }.
-- "title" is the job title Daniel is presented with on page 1: "Senior " followed by the role the job description is looking for. Never take the title from the CV.
-- "profile" holds the opening paragraphs before Career Achievements.
+- "role" is the job title the job description is looking for, exactly as the job description names it. Never take it from the CV.
+- "careerAchievements" keeps every one of the CV's Career Achievements items, in the CV's order (the Dynamous membership and the Microsoft Circle of Excellence award included): rewrite or shorten an item, never leave one out. The same holds for every Areas of Expertise item and the motto.
 - "expertise" is the Areas of Expertise block after Career Achievements: labelled items such as { "label": "Bridging Business and IT:", "text": "As an architect, …" }, and the closing "motto" (in the CV: "Be bold, increment in small steps, fail fast.").
-- In profile paragraphs, achievement and role bullets, role summaries and expertise texts, mark the key phrases the CV highlights with **double asterisks**, as the CV does (for example "As **Lead architect** at Mediagenix").
-- Page 1 must fit on one page: "profile" at most ${PAGE1_BUDGET.profile.paragraphs} paragraphs and ${PAGE1_BUDGET.profile.characters} characters in total; "careerAchievements" at most ${PAGE1_BUDGET.careerAchievements.paragraphs} bullets and ${PAGE1_BUDGET.careerAchievements.characters} characters; "expertise" at most ${PAGE1_BUDGET.expertise.paragraphs} items and ${PAGE1_BUDGET.expertise.characters} characters, labels and motto included. Asterisks do not count.
+- In achievement and role bullets, role summaries and expertise texts, mark the key phrases the CV highlights with **double asterisks**, as the CV does (for example "As **Lead architect** at Mediagenix").
+- Page 1 must be filled exactly: "careerAchievements" has ${PAGE1_BUDGET.careerAchievements.paragraphs} bullets with ${minCharacters(PAGE1_BUDGET.careerAchievements.characters)} to ${PAGE1_BUDGET.careerAchievements.characters} characters in total; "expertise" has ${PAGE1_BUDGET.expertise.paragraphs} items with ${minCharacters(PAGE1_BUDGET.expertise.characters)} to ${PAGE1_BUDGET.expertise.characters} characters, labels and motto included. Asterisks do not count.
 - "roles" are in reverse date order. A role with a "Title (dates)" heading has condensed false and "organisation" as "Company, Location". The short earlier roles written as "Title at Company, Location" have condensed true and dates "".
 - "sources" names the CV each bullet's facts come from. A bullet with no source must have flagged true.`;
 
@@ -118,17 +119,25 @@ function expertise(v: unknown): Expertise {
   };
 }
 
-/** Why page 1 would overflow (the first block over its budget, with its lengths), or null when it fits. */
-export function page1Overflow(cv: Cv): string | null {
+/** Why page 1's right column would not fit the demo's (the first block off its budget), or null when it does. */
+export function page1Misfit(cv: Cv): string | null {
   const lengths = page1Lengths(cv);
-  for (const block of ["profile", "careerAchievements", "expertise"] as const) {
+  for (const block of ["careerAchievements", "expertise"] as const) {
     const { paragraphs, characters } = lengths[block];
-    const max = PAGE1_BUDGET[block];
-    if (paragraphs > max.paragraphs || characters > max.characters) {
-      return `"${block}" has ${paragraphs} paragraphs and ${characters} characters; at most ${max.paragraphs} and ${max.characters} fit on page 1`;
+    const want = PAGE1_BUDGET[block];
+    if (paragraphs !== want.paragraphs || characters > want.characters || characters < minCharacters(want.characters)) {
+      return `"${block}" has ${paragraphs} items and ${characters} characters; it needs exactly ${want.paragraphs} items and ${minCharacters(want.characters)} to ${want.characters} characters to fill page 1`;
     }
   }
   return null;
+}
+
+// The level words a JD's role may already carry (Daniel's decision on #6).
+const LEVEL = /^(chief|head|lead|principal|senior|director|vp)\b/i;
+/** The title for a JD's role: the role as it is when it already names a level, else "Senior <role>". */
+export function titleFor(role: string): string {
+  const r = role.trim();
+  return LEVEL.test(r) ? r : `Senior ${r}`;
 }
 
 /** Validates model output against the CV shape. */
@@ -137,9 +146,8 @@ export function parseCv(json: unknown): Cv | Error {
     if (!isObj(json)) throw new Error("the CV must be an object");
     if (!isObj(json.intro)) throw new Error("intro must be an object");
     return {
-      title: str(json, "title", "the CV"),
+      title: titleFor(str(json, "role", "the CV")),
       intro: {
-        profile: strings(json.intro.profile, "intro.profile"),
         careerAchievements: list(json.intro.careerAchievements, "intro.careerAchievements", bullet),
         expertise: expertise(json.intro.expertise),
       },
