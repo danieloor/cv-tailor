@@ -441,15 +441,73 @@ function fillDocument(doc: string, cv: Cv): string {
 }
 
 /**
- * The banner on page 1 is a picture in front of the text. The blank paragraphs under it get the
- * name, title and contact details as real text, so an ATS can read what the picture shows.
+ * Page 1's banner, as the demo CV shows it, with only the photo and the icons as pictures (#7). The
+ * demo's banner is one picture (image8.png) with the name, a fixed title and the contact details
+ * baked in. The export draws its dark band and grey strip as shapes, shows the same picture cropped
+ * to the photo and to each of its three icons (phone, envelope, pin), and writes the name, the CV's
+ * title and the contact details from `sources/contact.json` as visible text into the blank
+ * paragraphs under it, so a reader and an ATS read the same banner. Every position, size and
+ * colour is measured on image8.png, in its own pixels (2046×658, drawn over the anchor's extent).
  */
-function addContactLayer(doc: string, title: string, contact: Contact): string {
+const BANNER = { cx: 7598979, cy: 2434021, x: -9523, y: -9523, px: 2046, py: 658 };
+const bx = (px: number) => Math.round((px * BANNER.cx) / BANNER.px);
+const by = (py: number) => Math.round((py * BANNER.cy) / BANNER.py);
+const anchor = (id: number, behind: boolean, x: number, y: number, cx: number, cy: number, name: string, graphic: string) =>
+  `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${id}" behindDoc="${behind ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1">` +
+  `<wp:simplePos x="0" y="0" /><wp:positionH relativeFrom="column"><wp:posOffset>${BANNER.x + x}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>${BANNER.y + y}</wp:posOffset></wp:positionV>` +
+  `<wp:extent cx="${cx}" cy="${cy}" /><wp:effectExtent l="0" t="0" r="0" b="0" /><wp:wrapNone /><wp:docPr id="${id}" name="${name}" /><a:graphic>${graphic}</a:graphic></wp:anchor></w:drawing></w:r>`;
+const band = (id: number, top: number, bottom: number, fill: string, name: string) =>
+  anchor(id, true, 0, by(top), BANNER.cx, by(bottom - top), name,
+    `<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr /><wps:spPr><a:xfrm><a:off x="0" y="0" /><a:ext cx="${BANNER.cx}" cy="${by(bottom - top)}" /></a:xfrm><a:prstGeom prst="rect"><a:avLst /></a:prstGeom><a:solidFill><a:srgbClr val="${fill}" /></a:solidFill><a:ln><a:noFill /></a:ln></wps:spPr><wps:bodyPr /></wps:wsp></a:graphicData>`);
+/** A part of the banner picture, cropped (srcRect, in thousandths of a percent) and shown where the demo shows it, in front of the shapes. */
+function crop(embed: string, id: number, name: string, [l, t, r, b]: [number, number, number, number]): string {
+  const pct = (part: number, whole: number) => Math.round((part / whole) * 100000);
+  const [cx, cy] = [bx(r - l), by(b - t)];
+  return anchor(id, false, bx(l), by(t), cx, cy, name,
+    `<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="${name}" /><pic:cNvPicPr /></pic:nvPicPr><pic:blipFill><a:blip r:embed="${embed}" /><a:srcRect l="${pct(l, BANNER.px)}" t="${pct(t, BANNER.py)}" r="${pct(BANNER.px - r, BANNER.px)}" b="${pct(BANNER.py - b, BANNER.py)}" /><a:stretch><a:fillRect /></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0" /><a:ext cx="${cx}" cy="${cy}" /></a:xfrm><a:prstGeom prst="rect"><a:avLst /></a:prstGeom></pic:spPr></pic:pic></a:graphicData>`);
+}
+// The pictures' boxes in image8.png's pixels (left, top, right, bottom); docPr ids no other drawing in the demo uses.
+const PICTURES: [number, string, [number, number, number, number]][] = [
+  [7003, "Photo", [172, 59, 612, 652]],
+  [7004, "Phone icon", [822, 269, 868, 326]],
+  [7005, "Email icon", [822, 374, 875, 416]],
+  [7006, "Location icon", [825, 449, 867, 507]],
+];
+// Anchors count from the column in EMU, indents in twips. The name and title start at x 824, the contact text at x 898.
+const indent = (px: number) => Math.round((BANNER.x + bx(px)) / 635);
+const run = (font: string, size: number, color: string, bold: boolean, t: string) =>
+  `<w:r><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:eastAsia="${font}" w:cs="${font}" />${bold ? "<w:b /><w:bCs />" : ""}<w:color w:val="${color}" /><w:sz w:val="${size}" /><w:szCs w:val="${size}" /></w:rPr><w:t xml:space="preserve">${escape(t)}</w:t></w:r>`;
+/**
+ * A banner line, exactly `twips` high. The heights put each baseline where the picture has it
+ * (name 161, title 237, phone 301, email 395, location 491 px; checked in LibreOffice, which set
+ * the earlier heights as low as Word did), and add up to the same total as before, so page 1's
+ * body does not move (Daniel's check in Word, 2026-12-03).
+ */
+const line = (twips: number, x: number, runs: string) =>
+  `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="${twips}" w:lineRule="exact" /><w:ind w:left="${indent(x)}" w:right="0" w:firstLine="0" /></w:pPr>${runs}</w:p>`;
+// The title is a smaller, lighter face than the contact lines (cap height 27 px against 31).
+const contactLine = (twips: number, value: string) => line(twips, 898, run("Calibri", 28, "A2A0A0", false, value));
+
+function writeBanner(doc: string, title: string, contact: Contact): string {
   const p = places(doc);
-  const values = [contact.name, title, contact.phone, contact.email, contact.location];
-  const under = p.body.slice(1, 1 + values.length);
-  if (!hasDrawing(p.body[0]!) || under.length < values.length || !under.every(isPara)) throw new Error("the template CV has no banner with blank lines under it");
-  return replaceBody(doc, p.body.map((k, i) => (i >= 1 && i <= values.length ? setText(k, [values[i - 1]!]) : k)));
+  const banner = p.body[0]!;
+  const under = p.body.slice(1, 8);
+  const embed = banner.match(/<wp:anchor [\s\S]*?<a:blip r:embed="([^"]+)"/)?.[1];
+  if (!embed || under.length < 7 || !under.every(isPara)) throw new Error("the template CV has no banner with blank lines under it");
+  const shapes =
+    band(7001, 0, 569, "2E2B2B", "Banner") + band(7002, 569, 598, "C8C8C8", "Banner strip") + PICTURES.map(([id, name, box]) => crop(embed, id, name, box)).join("");
+  const pictureRun = /<w:r>(?:(?!<w:r>)[\s\S])*?<w:drawing>[\s\S]*?<\/w:drawing><\/w:r>/;
+  const lines = [
+    line(545, 824, run("Tahoma", 56, "BFBFBF", true, contact.name)),
+    line(415, 824, run("Calibri Light", 24, "BCBCBC", false, title)),
+    contactLine(380, contact.phone),
+    contactLine(570, contact.email),
+    contactLine(560, contact.location),
+    // The demo's last two blank lines, sized so the banner's paragraphs keep their height (3360 twips in all).
+    line(445, 824, ""),
+    line(445, 824, ""),
+  ];
+  return replaceBody(doc, [banner.replace(pictureRun, shapes), ...lines, ...p.body.slice(8)]);
 }
 
 // The demo CV types its page footers ("Daniel Oor – Senior System Architect – Page 2") into the
@@ -563,10 +621,10 @@ export function withPageLayout(docx: Uint8Array, name: string, title: string): U
   return zip(files);
 }
 
-/** The exported CV: the template filled with the CV, the contact text behind the banner, and the page layout. */
+/** The exported CV: the template filled with the CV, the banner as shapes, photo and text, and the page layout. */
 export function renderDocx(cv: Cv, { template, contact }: { template: Uint8Array; contact: Contact }): Uint8Array<ArrayBuffer> {
   const files = unzipSync(fillTemplate(template, cv));
-  edit(files, "word/document.xml", (xml) => addContactLayer(xml, cv.title, contact));
+  edit(files, "word/document.xml", (xml) => writeBanner(xml, cv.title, contact));
   pageLayout(files, contact.name, cv.title);
   return zip(files);
 }
