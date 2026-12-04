@@ -178,7 +178,7 @@ function CvView({ cv }: { cv: Cv }) {
       {cv.roles.map((r, i) => (
         <section key={i}>
           <h2>{roleHeading(r)}</h2>
-          {!r.condensed && <p>|{r.organisation}|</p>}
+          {!r.condensed && r.organisation && <p>|{r.organisation}|</p>}
           {r.summary && (
             <p style={{ whiteSpace: "pre-line" }}>
               <Rich text={r.summary} />

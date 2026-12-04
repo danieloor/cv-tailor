@@ -19,18 +19,28 @@ export type Cv = {
   personal: string[];
   passions: string[];
   /**
-   * For each JD requirement (numbered by `parseJd` in jd.ts), the bullets of this CV that cover it.
+   * For each JD requirement (numbered by `parseJd` in jd.ts), the items of this CV that cover it.
    * Undefined on CVs generated before coverage was recorded (#9); never read that as "covers nothing".
    */
   coverage?: Coverage[];
 };
-/** A bullet of this CV: a Career Achievement, or a role's bullet (0-based). */
-export type BulletRef = { achievement: number } | { role: number; bullet: number };
-export type Coverage = { requirement: number; bullets: BulletRef[] };
+/** An item of this CV that can cover a requirement (0-based): a profile paragraph, a Career Achievement, an expertise item, a role's bullet or a language. */
+export type CoverRef = { achievement: number } | { role: number; bullet: number } | { profile: number } | { expertise: number } | { language: number };
+/** `bullets` keeps its stored name from #9, when only bullets could cover; it holds any CoverRef. */
+export type Coverage = { requirement: number; bullets: CoverRef[] };
 
-/** The bullet a ref points at, or undefined when the CV has none there. */
-export function bulletAt(cv: Cv, ref: BulletRef): Bullet | undefined {
-  return "achievement" in ref ? cv.intro.careerAchievements[ref.achievement] : cv.roles[ref.role]?.bullets[ref.bullet];
+/** The item a ref points at, its text without ** markers and where it sits on the CV, or undefined when the CV has none there. */
+export function coveringItem(cv: Cv, ref: CoverRef): { text: string; where: string } | undefined {
+  const found = (text: string | undefined, where: string) => (text === undefined ? undefined : { text: text.replace(/\*\*/g, ""), where });
+  if ("achievement" in ref) return found(cv.intro.careerAchievements[ref.achievement]?.text, `Career Achievements, item ${ref.achievement + 1}`);
+  if ("profile" in ref) return found(cv.intro.profile[ref.profile], `Profile, paragraph ${ref.profile + 1}`);
+  if ("language" in ref) return found(cv.languages[ref.language], "Language skills");
+  if ("expertise" in ref) {
+    const item = cv.intro.expertise.items[ref.expertise];
+    return item && found(`${item.label} ${item.text}`, `Areas of Expertise: ${item.label.replace(/:$/, "")}`);
+  }
+  const role = cv.roles[ref.role];
+  return role && found(role.bullets[ref.bullet]?.text, `${roleHeading(role)}, bullet ${ref.bullet + 1}`);
 }
 
 export const FIXED_SECTIONS = ["Career Achievements", "Education", "Language skills", "Personal details", "Passions"] as const;
@@ -107,7 +117,7 @@ export const CV_JSON_INSTRUCTIONS = `Answer with one JSON object and nothing els
   "languages": [string, ...],
   "personal": [string, ...],
   "passions": [string, ...],
-  "coverage": [{ "requirement": number, "bullets": [{ "achievement": number } | { "role": number, "bullet": number }, ...] }, ...]
+  "coverage": [{ "requirement": number, "bullets": [{ "profile": number } | { "achievement": number } | { "expertise": number } | { "role": number, "bullet": number } | { "language": number }, ...] }, ...]
 }
 where Bullet is { "text": string, "sources": [string, ...], "flagged": boolean }.
 - "role" is the job title the job description is looking for, exactly as the job description names it. Never take it from the CV.
@@ -118,7 +128,7 @@ where Bullet is { "text": string, "sources": [string, ...], "flagged": boolean }
 - Page 1 must be filled exactly, by lines: ${describe("profile")}; ${describe("careerAchievements")}; ${describe("expertise")}, label included, then the one-line motto. A "\\n" inside a text starts a new line. Make each paragraph longer or shorter to fill its lines; asterisks do not count.
 - "roles" are in reverse date order. A role with a "Title (dates)" heading has condensed false and "organisation" as "Company, Location". The short earlier roles written as "Title at Company, Location" have condensed true and dates "". Every role names its organisation in "organisation", never empty. A title never contains its organisation: "X at Y" is title X and organisation Y.
 - "sources" names the CV each bullet's facts come from. A bullet with no source must have flagged true.
-- "coverage" lists, for each numbered requirement (R1, R2, …) of the job description, the bullets in this answer that cover it: { "achievement": i } is the i-th Career Achievement, { "role": r, "bullet": b } the b-th bullet of the r-th role, counted from 0. Leave out a requirement no bullet covers; never point at a bullet that is not in this answer.`;
+- "coverage" lists, for each numbered requirement (R1, R2, …) of the job description, the items in this answer that cover it, from any part of the CV: { "profile": i } is the i-th entry of "profile", { "achievement": i } the i-th Career Achievement, { "expertise": i } the i-th entry of "expertise.items", { "role": r, "bullet": b } the b-th bullet of the r-th role, { "language": i } the i-th entry of "languages", all counted from 0. Leave out a requirement nothing covers; never point at an item that is not in this answer.`;
 
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -195,20 +205,23 @@ export function titleFor(role: string): string {
 
 const isIndex = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
 
-// Truthfulness: no coverage claim without a real bullet. Refs to bullets the CV lacks are dropped,
+// Truthfulness: no coverage claim without a real item. Refs to items the CV lacks are dropped,
 // entries for the same requirement merged; a CV Claude gave no coverage covers nothing.
 function coverage(v: unknown, cv: Cv): Coverage[] {
-  const byRequirement = new Map<number, BulletRef[]>();
+  const byRequirement = new Map<number, CoverRef[]>();
   list(v ?? [], "coverage", (o, at) => {
     if (!isIndex(o.requirement)) throw new Error(`${at}.requirement must be a number`);
-    const refs = list(o.bullets, `${at}.bullets`, (r, at): BulletRef => {
+    const refs = list(o.bullets, `${at}.bullets`, (r, at): CoverRef => {
       if (isIndex(r.achievement)) return { achievement: r.achievement };
       if (isIndex(r.role) && isIndex(r.bullet)) return { role: r.role, bullet: r.bullet };
-      throw new Error(`${at} must be { achievement } or { role, bullet }`);
+      if (isIndex(r.profile)) return { profile: r.profile };
+      if (isIndex(r.expertise)) return { expertise: r.expertise };
+      if (isIndex(r.language)) return { language: r.language };
+      throw new Error(`${at} must be { profile }, { achievement }, { expertise }, { role, bullet } or { language }`);
     });
     const kept = byRequirement.get(o.requirement) ?? [];
     for (const ref of refs) {
-      if (bulletAt(cv, ref) && !kept.some((k) => JSON.stringify(k) === JSON.stringify(ref))) kept.push(ref);
+      if (coveringItem(cv, ref) && !kept.some((k) => JSON.stringify(k) === JSON.stringify(ref))) kept.push(ref);
     }
     byRequirement.set(o.requirement, kept);
   });

@@ -156,7 +156,7 @@ test("a generated CV's coverage report downloads as Markdown; an old CV is a 409
   expect(res.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
   expect(res.headers.get("content-disposition")).toBe(`attachment; filename="coverage-${id}.md"`);
   const report = await res.text();
-  expect(report).toContain("- Leading programmes\n  - Covered: Led Astro.");
+  expect(report).toContain("- Leading programmes\n  - Covered (Career Achievements, item 1): Led Astro.");
 
   const { coverage: _, ...old } = sampleCv;
   const before = saveCv(db, "Old JD", old);
