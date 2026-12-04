@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { storedCv, type Cv } from "./cv";
+import { withoutInvisible } from "./jd";
 
 // Every event the app records, named once. The server writes them and `bun run stats` reads them,
 // so both import this list instead of typing the strings. Add your product's events here.
@@ -66,8 +67,7 @@ export function jdTitle(text: string): string {
  * characters, leading Markdown marks (#, -, *, +, >, "1.") or emphasis asterisks.
  */
 const readable = (line: string) =>
-  line
-    .replace(/[￼�]|(?!\s)\p{C}/gu, "")
+  withoutInvisible(line)
     .trim()
     .replace(/^(?:[#>*+-]+\s+|\d+[.)]\s+)+/, "")
     .replace(/\*+/g, "")
