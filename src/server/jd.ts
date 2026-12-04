@@ -42,7 +42,7 @@ export function parseJd(markdown: string): JdLine[] {
       continue;
     }
     if (lines.length === 0 && isTitleLine(raw.trim())) {
-      lines.push({ kind: "heading", level: 1, text: raw.trim(), plain: true });
+      lines.push({ kind: "heading", level: 1, text: withoutInvisible(raw).trim().replace(/^#+\s*/, ""), plain: true });
       continue;
     }
     const titled = lines[0]?.kind === "heading";

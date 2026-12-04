@@ -164,8 +164,12 @@ test("an embedded Word object before the title is blank, so the real title is re
   expect(coverageReport(md, sampleCv)).toStartWith("Read as the job title (not counted as a requirement): Chief Enterprise Architect\n");
 });
 
-test("'#Title' without a space is a plain title, so the report names it (#22)", () => {
-  expect(coverageReport("#Chief Enterprise Architect\n- Leads architecture", sampleCv)).toStartWith("Read as the job title (not counted as a requirement): #Chief Enterprise Architect\n");
+test("'#Title' without a space, or a Word object on the title's line, is a plain title named without them (#22)", () => {
+  for (const first of ["#Chief Enterprise Architect", "￼Chief Enterprise Architect"]) {
+    const md = `${first}\n- Leads architecture`;
+    expect(parseJd(md)[0]).toEqual({ kind: "heading", level: 1, text: "Chief Enterprise Architect", plain: true });
+    expect(coverageReport(md, sampleCv)).toStartWith("Read as the job title (not counted as a requirement): Chief Enterprise Architect\n");
+  }
 });
 
 test("a first line over 12 words is prose, not a title (#22)", () => {
