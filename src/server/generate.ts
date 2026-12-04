@@ -27,38 +27,36 @@ export async function generateCv(claude: Claude, source: { name: string; paragra
   ].join("\n");
   const first = await ask(claude, prompt);
   if (!first.ok) return first;
-  const misfit = page1Misfit(first.cv);
-  if (!misfit) return { ok: true, cv: first.cv };
-  // Page 1's right column must be filled exactly (Daniel's decisions on #6): ask once to fix it, then fail clearly.
-  const retry = await ask(
-    claude,
-    [
-      prompt,
-      "",
-      "Your answer was:",
-      first.answer,
-      "",
-      `It does not fit page 1: ${misfit}. Rewrite that block to fit, keeping every item; keep everything else as it is, and answer with the whole JSON object again.`,
-    ].join("\n"),
-  );
+  const problem = check(first);
+  if (!problem) return { ok: true, cv: first.cv! };
+  // One fix-it retry for any problem in Claude's answer (Daniel's decisions on #6 and #20), then fail clearly.
+  const retry = await ask(claude, [prompt, "", "Your answer was:", first.answer, "", problem.fix].join("\n"));
   if (!retry.ok) return retry;
-  const still = page1Misfit(retry.cv);
-  if (still) return { ok: false, kind: "failed", message: `Claude's CV does not fit page 1, even after asking it to fix that: ${still}.` };
-  return { ok: true, cv: retry.cv };
+  const still = check(retry);
+  if (still) return { ok: false, kind: "failed", message: still.failure };
+  return { ok: true, cv: retry.cv! };
 }
 
-/** One Claude call: its CV, and its answer as written (what a retry shows it). */
-async function ask(claude: Claude, prompt: string): Promise<{ ok: true; cv: Cv; answer: string } | ClaudeFailure> {
+type Answer = { ok: true; cv?: Cv; problem?: string; answer: string };
+
+/** What is wrong with an answer: what to ask Claude to fix, and the message if it stays wrong. */
+function check(a: Answer): { fix: string; failure: string } | undefined {
+  if (a.problem) return { fix: `There is a problem with it: ${a.problem}. Fix that, keep everything else as it is, and answer with the whole JSON object again.`, failure: `Claude returned a CV in the wrong shape, even after asking it to fix that: ${a.problem}.` };
+  const misfit = page1Misfit(a.cv!);
+  if (misfit) return { fix: `It does not fit page 1: ${misfit}. Rewrite that block to fit, keeping every item; keep everything else as it is, and answer with the whole JSON object again.`, failure: `Claude's CV does not fit page 1, even after asking it to fix that: ${misfit}.` };
+}
+
+/** One Claude call: its CV or what is wrong with it, and its answer as written (what a retry shows it). */
+async function ask(claude: Claude, prompt: string): Promise<Answer | ClaudeFailure> {
   const result = await claude.run(prompt);
   if (!result.ok) return result;
-  const body = result.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
+  const answer = result.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
   let json: unknown;
   try {
-    json = JSON.parse(body);
+    json = JSON.parse(answer);
   } catch {
-    return { ok: false, kind: "failed", message: "Claude returned a CV in the wrong shape: it was not JSON." };
+    return { ok: true, problem: "it was not JSON", answer };
   }
   const cv = parseCv(json);
-  if (cv instanceof Error) return { ok: false, kind: "failed", message: `Claude returned a CV in the wrong shape: ${cv.message}` };
-  return { ok: true, cv, answer: body };
+  return cv instanceof Error ? { ok: true, problem: cv.message, answer } : { ok: true, cv, answer };
 }

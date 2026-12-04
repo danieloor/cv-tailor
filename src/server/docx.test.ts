@@ -328,3 +328,10 @@ test("a label given with emphasis marks exports with no literal asterisk and no 
   expect(runStyle(xml, "Bridging:")).toBe(runStyle(new TextDecoder().decode(unzipSync(src.template)["word/document.xml"]), "AI across the full SDLC:"));
   expect(runStyle(xml, " Plain words.")).not.toMatch(/0070C0/i);
 });
+
+test.each(["", "  "])("a role with organisation %p exports with no dangling 'at' and no empty '|…|' line", async (organisation) => {
+  const roles = sampleCv.roles.map((r) => ({ ...r, organisation }));
+  const paragraphs = readDocxParagraphsFromBytes(renderDocx({ ...sampleCv, roles }, await source));
+  expect(paragraphs).toContain("Captain");
+  expect(paragraphs.filter((p) => / at\s*$/.test(p) || /\|\s*\|/.test(p))).toEqual([]);
+});

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FIXED_SECTIONS, roleHeading, spans, type Bullet, type Cv } from "../server/cv";
+import { FIXED_SECTIONS, roleHeading, showsOrganisationLine, spans, type Bullet, type Cv } from "../server/cv";
 import type { CvRecord, CvSummary } from "../server/db";
 
 // The first screen: paste or upload a JD, press Generate, read the CV. Previous CVs are listed from the server.
@@ -178,7 +178,7 @@ function CvView({ cv }: { cv: Cv }) {
       {cv.roles.map((r, i) => (
         <section key={i}>
           <h2>{roleHeading(r)}</h2>
-          {!r.condensed && <p>|{r.organisation}|</p>}
+          {showsOrganisationLine(r) && <p>|{r.organisation}|</p>}
           {r.summary && (
             <p style={{ whiteSpace: "pre-line" }}>
               <Rich text={r.summary} />
