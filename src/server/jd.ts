@@ -109,6 +109,9 @@ export function coverageReport(markdown: string, cv: Cv): string {
         return [`${pad}  - Covered (${item.where}): ${text}`];
       });
   const out: string[] = [];
+  // A plain first line read as the title is a guess, so the report names it; a "# Title" is the author's own mark (#22).
+  if (outline[0]?.kind === "heading" && !markdown.trimStart().startsWith("#"))
+    out.push(`Read as the job title (not counted as a requirement): ${outline[0].text}`, "");
   const facts = outline.filter((l) => l.kind === "fact");
   if (facts.length) out.push("## Job facts", "");
   for (const fact of facts) out.push(`- ${fact.text}`, ...covers(fact.n, ""));

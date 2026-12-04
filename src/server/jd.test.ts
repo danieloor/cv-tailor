@@ -146,3 +146,10 @@ test("a blank line ends the job facts: a 'Key: value' line after it is a require
   // A blank line between the title and the facts does not end them.
   expect(parseJd("# Chief Enterprise Architect\n\nRole: X\nDuration: 11 months").map((l) => l.kind)).toEqual(["heading", "fact", "fact"]);
 });
+
+test("the coverage report names a plain first line it read as the title, but not a '# Title' or a requirement (#22)", () => {
+  const label = "Read as the job title (not counted as a requirement): ";
+  expect(coverageReport("Chief Enterprise Architect\n- Leads architecture", sampleCv)).toStartWith(`${label}Chief Enterprise Architect\n`);
+  expect(coverageReport("# Chief Enterprise Architect\n- Leads architecture", sampleCv)).not.toContain(label);
+  expect(coverageReport("The architect owns the repository.\n- Leads architecture", sampleCv)).not.toContain(label);
+});
