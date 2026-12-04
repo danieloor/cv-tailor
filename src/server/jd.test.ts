@@ -128,7 +128,7 @@ test("one title line may come before the job facts; a second line that is not 'K
 test("a pasted plain title line is read as a heading, like '# Title' (#22)", () => {
   const md = ["Chief Enterprise Architect", "Duration: 11 months", "", "- Leads architecture"].join("\n");
   expect(parseJd(md)).toEqual([
-    { kind: "heading", level: 1, text: "Chief Enterprise Architect" },
+    { kind: "heading", level: 1, text: "Chief Enterprise Architect", plain: true },
     { kind: "fact", text: "Duration: 11 months", n: 1 },
     { kind: "requirement", depth: 0, text: "Leads architecture", n: 2 },
   ]);
@@ -152,4 +152,24 @@ test("the coverage report names a plain first line it read as the title, but not
   expect(coverageReport("Chief Enterprise Architect\n- Leads architecture", sampleCv)).toStartWith(`${label}Chief Enterprise Architect\n`);
   expect(coverageReport("# Chief Enterprise Architect\n- Leads architecture", sampleCv)).not.toContain(label);
   expect(coverageReport("The architect owns the repository.\n- Leads architecture", sampleCv)).not.toContain(label);
+});
+
+test("an embedded Word object before the title is blank, so the real title is read (#22)", () => {
+  const md = ["￼", "", "Chief Enterprise Architect", "Duration: 11 months", "", "- Leads architecture"].join("\n");
+  expect(parseJd(md)).toEqual([
+    { kind: "heading", level: 1, text: "Chief Enterprise Architect", plain: true },
+    { kind: "fact", text: "Duration: 11 months", n: 1 },
+    { kind: "requirement", depth: 0, text: "Leads architecture", n: 2 },
+  ]);
+  expect(coverageReport(md, sampleCv)).toStartWith("Read as the job title (not counted as a requirement): Chief Enterprise Architect\n");
+});
+
+test("'#Title' without a space is a plain title, so the report names it (#22)", () => {
+  expect(coverageReport("#Chief Enterprise Architect\n- Leads architecture", sampleCv)).toStartWith("Read as the job title (not counted as a requirement): #Chief Enterprise Architect\n");
+});
+
+test("a first line over 12 words is prose, not a title (#22)", () => {
+  const line = "Own the enterprise architecture repository and its standards across every business unit worldwide";
+  expect(line.split(" ")).toHaveLength(13);
+  expect(parseJd(line)).toEqual([{ kind: "requirement", depth: 0, text: line, n: 1 }]);
 });

@@ -6,9 +6,13 @@ import { coveringItem, type Cv } from "./cv";
 import { readDocxBlocksFromBytes } from "./sourceCv";
 
 export type JdLine =
-  | { kind: "heading"; level: number; text: string }
+  // `plain`: a first line without "#" that `isTitleLine` read as the title, a guess the coverage report names (#22).
+  | { kind: "heading"; level: number; text: string; plain?: true }
   | { kind: "fact"; text: string; n: number }
   | { kind: "requirement"; depth: number; text: string; n: number };
+
+/** `line` without object (U+FFFC, an embedded Word object), replacement, or other control or format characters. */
+export const withoutInvisible = (line: string) => line.replace(/[￼�]|(?!\s)\p{C}/gu, "");
 
 const LIST_ITEM = /^([ \t]*)(?:[-*+]|\d+[.)])\s+(.*)$/;
 // A pasted JD's first line "Chief Enterprise Architect" is its title, read like "# Chief Enterprise Architect" (#22);
@@ -27,7 +31,8 @@ export function parseJd(markdown: string): JdLine[] {
   // Once a fact is seen, the first line that is not one ends the run, a blank line included.
   let factsEnded = false;
   for (const raw of markdown.split(/\r?\n/)) {
-    if (raw.trim() === "") {
+    // A line holding only an embedded object (a logo pasted from Word) is blank too.
+    if (withoutInvisible(raw).trim() === "") {
       factsEnded ||= lines.some((l) => l.kind === "fact");
       continue;
     }
@@ -37,7 +42,7 @@ export function parseJd(markdown: string): JdLine[] {
       continue;
     }
     if (lines.length === 0 && isTitleLine(raw.trim())) {
-      lines.push({ kind: "heading", level: 1, text: raw.trim() });
+      lines.push({ kind: "heading", level: 1, text: raw.trim(), plain: true });
       continue;
     }
     const titled = lines[0]?.kind === "heading";
@@ -110,7 +115,7 @@ export function coverageReport(markdown: string, cv: Cv): string {
       });
   const out: string[] = [];
   // A plain first line read as the title is a guess, so the report names it; a "# Title" is the author's own mark (#22).
-  if (outline[0]?.kind === "heading" && !markdown.trimStart().startsWith("#"))
+  if (outline[0]?.kind === "heading" && outline[0].plain)
     out.push(`Read as the job title (not counted as a requirement): ${outline[0].text}`, "");
   const facts = outline.filter((l) => l.kind === "fact");
   if (facts.length) out.push("## Job facts", "");
