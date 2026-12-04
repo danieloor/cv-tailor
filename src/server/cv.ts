@@ -45,8 +45,20 @@ export function coveringItem(cv: Cv, ref: CoverRef): { text: string; where: stri
 
 export const FIXED_SECTIONS = ["Career Achievements", "Education", "Language skills", "Personal details", "Passions"] as const;
 
+// A CV saved before parseCv required an organisation may still have none (or only spaces):
+// then no role shows a dangling "at" or an empty "|…|" organisation line (#20).
+export function hasOrganisation(role: Role): boolean {
+  return role.organisation.trim() !== "";
+}
+
+/** Whether a role shows its "|organisation|" line: a full role with an organisation. */
+export function showsOrganisationLine(role: Role): boolean {
+  return !role.condensed && hasOrganisation(role);
+}
+
 export function roleHeading(role: Role): string {
-  return role.condensed ? `${role.title} at ${role.organisation}` : `${role.title} (${role.dates})`;
+  if (role.condensed) return hasOrganisation(role) ? `${role.title} at ${role.organisation}` : role.title;
+  return `${role.title} (${role.dates})`;
 }
 
 /** The CV's section headings, in order. */
@@ -124,7 +136,7 @@ where Bullet is { "text": string, "sources": [string, ...], "flagged": boolean }
 - "expertise" is the Areas of Expertise block after Career Achievements: labelled items such as { "label": "Bridging Business and IT:", "text": "As an architect, …" }, and the closing "motto" (in the CV: "Be bold, increment in small steps, fail fast.").
 - In profile paragraphs, achievement and role bullets, role summaries and expertise texts, mark the key phrases the CV highlights with **double asterisks**, as the CV does (for example "As **Lead architect** at Mediagenix").
 - Page 1 must be filled exactly, by lines: ${describe("profile")}; ${describe("careerAchievements")}; ${describe("expertise")}, label included, then the one-line motto. A "\\n" inside a text starts a new line. Make each paragraph longer or shorter to fill its lines; asterisks do not count.
-- "roles" are in reverse date order. A role with a "Title (dates)" heading has condensed false and "organisation" as "Company, Location". The short earlier roles written as "Title at Company, Location" have condensed true and dates "".
+- "roles" are in reverse date order. A role with a "Title (dates)" heading has condensed false and "organisation" as "Company, Location". The short earlier roles written as "Title at Company, Location" have condensed true and dates "". Every role names its organisation in "organisation", never empty. A title never contains its organisation: "X at Y" is title X and organisation Y.
 - "sources" names the CV each bullet's facts come from. A bullet with no source must have flagged true.
 - "coverage" lists, for each numbered requirement (R1, R2, …) of the job description, the items in this answer that cover it, from any part of the CV: { "profile": i } is the i-th entry of "profile", { "achievement": i } the i-th Career Achievement, { "expertise": i } the i-th entry of "expertise.items", { "role": r, "bullet": b } the b-th bullet of the r-th role, { "language": i } the i-th entry of "languages", all counted from 0. Leave out a requirement nothing covers; never point at an item that is not in this answer.`;
 
@@ -240,10 +252,13 @@ export function parseCv(json: unknown): Cv | Error {
       },
       roles: list(json.roles, "roles", (o, at) => {
         if (typeof o.condensed !== "boolean") throw new Error(`${at}.condensed must be true or false`);
+        const title = str(o, "title", at);
+        const organisation = str(o, "organisation", at);
+        if (organisation.trim() === "") throw new Error(`${at} ("${title}") has an empty "organisation"; put the company and location there, not in the title`);
         return {
-          title: str(o, "title", at),
+          title,
           dates: str(o, "dates", at),
-          organisation: str(o, "organisation", at),
+          organisation,
           summary: str(o, "summary", at),
           bullets: list(o.bullets, `${at}.bullets`, bullet),
           condensed: o.condensed,
