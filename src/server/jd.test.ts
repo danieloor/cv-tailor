@@ -16,7 +16,7 @@ test("parseJd keeps headings, list depth and prose, numbering the requirements i
     { kind: "requirement", depth: 0, text: "Governance", n: 4 },
     { kind: "requirement", depth: 0, text: "TOGAF", n: 5 },
   ]);
-  expect(requirementsPrompt(parseJd("plain line\n\tother"))).toBe("R1: plain line\nR2: other");
+  expect(requirementsPrompt(parseJd("- plain line\n\tother"))).toBe("R1: plain line\nR2: other");
 });
 
 const jdBytes = async () => new Uint8Array(await Bun.file("sources/Chief Enterprise Architect_JD.docx").arrayBuffer());
@@ -120,9 +120,23 @@ test("one title line may come before the job facts; a second line that is not 'K
   const facts = ["Role: Chief Enterprise Architect", "Duration: 11 months", "Location: Namur, Belgium"];
   for (const title of ["# Chief Enterprise Architect", "Chief Enterprise Architect"]) {
     const kinds = parseJd([title, ...facts, "The architect owns the repository.", "Architecture governance: principles, standards and patterns"].join("\n")).map((l) => l.kind);
-    expect(kinds.slice(1)).toEqual(["fact", "fact", "fact", "requirement", "requirement"]);
+    expect(kinds).toEqual(["heading", "fact", "fact", "fact", "requirement", "requirement"]);
   }
   expect(parseJd(["# Title", "Intro prose", ...facts].join("\n")).map((l) => l.kind)).toEqual(["heading", "requirement", "requirement", "requirement", "requirement"]);
+});
+
+test("a pasted plain title line is read as a heading, like '# Title' (#22)", () => {
+  const md = ["Chief Enterprise Architect", "Duration: 11 months", "", "- Leads architecture"].join("\n");
+  expect(parseJd(md)).toEqual([
+    { kind: "heading", level: 1, text: "Chief Enterprise Architect" },
+    { kind: "fact", text: "Duration: 11 months", n: 1 },
+    { kind: "requirement", depth: 0, text: "Leads architecture", n: 2 },
+  ]);
+  expect(requirementsPrompt(parseJd(md))).not.toContain("Chief");
+  expect(coverageReport(md, sampleCv)).not.toContain("- Chief Enterprise Architect");
+  // A sentence or a list item on the first line is not a title.
+  expect(parseJd("The architect owns the enterprise repository.")).toEqual([{ kind: "requirement", depth: 0, text: "The architect owns the enterprise repository.", n: 1 }]);
+  expect(parseJd("- Chief Enterprise Architect")).toEqual([{ kind: "requirement", depth: 0, text: "Chief Enterprise Architect", n: 1 }]);
 });
 
 test("a blank line ends the job facts: a 'Key: value' line after it is a requirement", () => {

@@ -10,9 +10,14 @@ export type JdLine =
   | { kind: "fact"; text: string; n: number }
   | { kind: "requirement"; depth: number; text: string; n: number };
 
+const LIST_ITEM = /^([ \t]*)(?:[-*+]|\d+[.)])\s+(.*)$/;
+// A pasted JD's first line "Chief Enterprise Architect" is its title, read like "# Chief Enterprise Architect" (#22);
+// a sentence or a list item is not.
+const isTitleLine = (s: string) => !s.includes(":") && !LIST_ITEM.test(s) && s.split(/\s+/).length <= 12 && !/[.!?;]$/.test(s);
+
 /**
  * The JD's outline: headings; job facts, the unbroken run of "Key: value" lines at its start, after at most one
- * title line (a heading, or a line without a colon) ("Duration: 11 months"); a blank line after a fact ends the run;
+ * title line (a heading, or a short first line without a colon or closing punctuation, which is read as a heading) ("Duration: 11 months"); a blank line after a fact ends the run;
  * and every other non-blank line as a requirement. Facts and requirements share one numbering, so Claude can
  * still cover a fact the CV can meet (Languages).
  */
@@ -31,12 +36,16 @@ export function parseJd(markdown: string): JdLine[] {
       lines.push({ kind: "heading", level: heading[1]!.length, text: heading[2]!.trim() });
       continue;
     }
-    const titled = lines[0] !== undefined && (lines[0].kind === "heading" || !lines[0].text.includes(":"));
+    if (lines.length === 0 && isTitleLine(raw.trim())) {
+      lines.push({ kind: "heading", level: 1, text: raw.trim() });
+      continue;
+    }
+    const titled = lines[0]?.kind === "heading";
     if (!factsEnded && (titled ? lines.slice(1) : lines).every((l) => l.kind === "fact") && /^[^:]{1,30}:\s+\S/.test(raw.trim())) {
       lines.push({ kind: "fact", text: raw.trim(), n: ++n });
       continue;
     }
-    const item = raw.match(/^([ \t]*)(?:[-*+]|\d+[.)])\s+(.*)$/);
+    const item = raw.match(LIST_ITEM);
     const indent = item ? item[1]!.replace(/\t/g, "  ").length : 0;
     // Prose ("The Chief Enterprise Architect will be responsible for …") has to be covered too.
     lines.push({ kind: "requirement", depth: Math.floor(indent / 2), text: (item ? item[2]! : raw).trim(), n: ++n });
