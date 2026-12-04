@@ -45,9 +45,19 @@ export function coveringItem(cv: Cv, ref: CoverRef): { text: string; where: stri
 
 export const FIXED_SECTIONS = ["Career Achievements", "Education", "Language skills", "Personal details", "Passions"] as const;
 
+// A CV saved before parseCv required an organisation may still have none (or only spaces):
+// then no role shows a dangling "at" or an empty "|…|" organisation line (#20).
+export function hasOrganisation(role: Role): boolean {
+  return role.organisation.trim() !== "";
+}
+
+/** Whether a role shows its "|organisation|" line: a full role with an organisation. */
+export function showsOrganisationLine(role: Role): boolean {
+  return !role.condensed && hasOrganisation(role);
+}
+
 export function roleHeading(role: Role): string {
-  // A CV saved before parseCv required an organisation may still have none: no dangling "at" then.
-  if (role.condensed) return role.organisation ? `${role.title} at ${role.organisation}` : role.title;
+  if (role.condensed) return hasOrganisation(role) ? `${role.title} at ${role.organisation}` : role.title;
   return `${role.title} (${role.dates})`;
 }
 

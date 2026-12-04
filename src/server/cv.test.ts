@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cvHeadings, estimateLines, page1Misfit, parseCv, TITLE_MAX, spans, storedCv, titleFor, type Cv } from "./cv";
+import { cvHeadings, estimateLines, page1Misfit, parseCv, showsOrganisationLine, TITLE_MAX, spans, storedCv, titleFor, type Cv } from "./cv";
 import { sampleCv, sampleReply } from "./fixtures";
 
 test("headings: Career Achievements, the roles in order, then the closing sections", () => {
@@ -126,4 +126,13 @@ test("parseCv rejects a role with an empty organisation, naming the role; a stor
   expect((parsed as Error).message).toContain('"Captain at Belgian Air Force"');
   const roles = sampleCv.roles.map((r) => ({ ...r, organisation: "" }));
   expect(cvHeadings({ ...sampleCv, roles }).slice(1, 3)).toEqual(["Senior Solution Architect (Jan – Aug 2026)", "Captain"]);
+});
+
+test("a role shows its organisation line only when it is full and has an organisation", () => {
+  const [full, condensed] = sampleCv.roles as [Cv["roles"][number], Cv["roles"][number]];
+  expect(showsOrganisationLine(full)).toBe(true);
+  expect(showsOrganisationLine(condensed)).toBe(false);
+  expect(showsOrganisationLine({ ...full, organisation: "" })).toBe(false);
+  expect(showsOrganisationLine({ ...full, organisation: "  " })).toBe(false);
+  expect(cvHeadings({ ...sampleCv, roles: [{ ...condensed, organisation: "  " }] })[1]).toBe("Captain");
 });
